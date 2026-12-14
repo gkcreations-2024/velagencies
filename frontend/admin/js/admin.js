@@ -120,39 +120,203 @@ function switchTab(tab) {
 }
 
 /* ═══════════════════════════════════════
+   SHARED PRODUCT IDENTIFIER & COMPLIANCE HELPERS
+═══════════════════════════════════════ */
+function getProductKey(p) {
+  if (!p) return '';
+  return String(p.code || p.firestoreId || p.id || p._id || '').trim();
+}
+
+function findProductByKey(rawKey) {
+  const key = String(rawKey || '').trim();
+  if (!key) return null;
+  return products.find(
+    (p) =>
+      p.code === key ||
+      p.sku === key ||
+      p.id === key ||
+      p.firestoreId === key ||
+      (p._id && String(p._id) === key)
+  ) || null;
+}
+
+function getFirestoreDocId(prod, fallbackBackend) {
+  const candidate =
+    (prod && (prod.firestoreId || prod.id)) ||
+    (fallbackBackend && fallbackBackend.firestoreId) ||
+    '';
+  const mongoId =
+    (prod && prod._id ? String(prod._id) : '') ||
+    (fallbackBackend && fallbackBackend._id ? String(fallbackBackend._id) : '');
+  if (!candidate || candidate === mongoId || /^[0-9a-fA-F]{24}$/.test(candidate)) {
+    return prod && prod.firestoreId && prod.firestoreId !== mongoId ? prod.firestoreId : '';
+  }
+  return String(candidate);
+}
+
+function getComplianceStatusPill(p) {
+  if (p && p.approvalStatus === 'rejected') {
+    return '<span class="compliance-pill rejected">Rejected</span>';
+  }
+  if (p && p.isApprovedForSale === true) {
+    return '<span class="compliance-pill verified">Verified</span>';
+  }
+  return '<span class="compliance-pill pending">Pending Verification</span>';
+}
+
+function getMissingComplianceFields(p) {
+  const missing = [];
+  const code = String(p.code || '').trim();
+  const name = String(p.productName || p.name || '').trim();
+  const mrp = Number(p.mrp || 0);
+  const offer = Number(p.offerPrice || p.price || 0);
+  const pack = String(p.packSize || p.pieces || '').trim();
+  const cat = String(p.category || p.material || '').trim();
+  const safety = String(p.safetyInstructions || '').trim();
+  const warn = String(p.usageWarnings || '').trim();
+  if (!code) missing.push('Product code');
+  if (!name) missing.push('Product name');
+  if (!(mrp > 0 || offer > 0)) missing.push('Valid price');
+  if (!pack) missing.push('Quantity / Pack Size');
+  if (!cat) missing.push('Category');
+  if (!safety) missing.push('Applicable Safety Instructions');
+  if (!warn) missing.push('Usage Warnings');
+  return missing;
+}
+
+function showComplianceFeedback(message, type) {
+  const level = type === 'err' ? 'err' : type === 'warn' ? 'warn' : 'ok';
+  const banner = document.getElementById('complianceActionFeedback');
+  if (banner) {
+    banner.className = 'alert-banner ' + level;
+    banner.textContent = message;
+    banner.style.display = message ? 'block' : 'none';
+  }
+  let toast = document.getElementById('adminFloatingToast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'adminFloatingToast';
+    toast.style.cssText =
+      'position:fixed;bottom:20px;right:20px;z-index:2000;max-width:420px;padding:12px 16px;border-radius:8px;' +
+      'font-size:0.86rem;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,0.18);transition:opacity 0.2s ease;';
+    document.body.appendChild(toast);
+  }
+  if (!message) {
+    toast.style.display = 'none';
+    return;
+  }
+  const palette =
+    level === 'err'
+      ? { bg: '#fef2f2', fg: '#991b1b', bd: '#fca5a5' }
+      : level === 'warn'
+      ? { bg: '#fffbeb', fg: '#92400e', bd: '#fcd34d' }
+      : { bg: '#f0fdf4', fg: '#166534', bd: '#86efac' };
+  toast.style.background = palette.bg;
+  toast.style.color = palette.fg;
+  toast.style.border = '1px solid ' + palette.bd;
+  toast.textContent = message;
+  toast.style.display = 'block';
+  clearTimeout(window._adminToastTimer);
+  window._adminToastTimer = setTimeout(() => {
+    toast.style.display = 'none';
+  }, 5000);
+}
+
+async function mirrorComplianceToFirestore(prod, updatedBackend) {
+  const fsDocId = getFirestoreDocId(prod, updatedBackend);
+  if (!fsDocId || typeof db === 'undefined') return;
+  try {
+    await db.collection('products').doc(fsDocId).set({
+      active: updatedBackend.isActive,
+      isActive: updatedBackend.isActive,
+      isApprovedForSale: updatedBackend.isApprovedForSale,
+      approvalStatus: updatedBackend.approvalStatus,
+      rejectionReason: updatedBackend.rejectionReason || '',
+      approvalNotes: updatedBackend.approvalNotes || '',
+      packSize: updatedBackend.packSize || '',
+      pieces: updatedBackend.packSize || '',
+      safetyInstructions: updatedBackend.safetyInstructions || '',
+      usageWarnings: updatedBackend.usageWarnings || '',
+      manufacturer: updatedBackend.manufacturer || '',
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    }, { merge: true });
+  } catch (fsErr) {
+    console.warn('Firestore compliance mirror warning:', fsErr);
+  }
+}
+
+/* ═══════════════════════════════════════
    PRODUCTS LOAD, SYNC & GRID RENDER
 ═══════════════════════════════════════ */
 async function loadProducts() {
   try {
-    const snapshot = await db.collection('products').get();
-    const fsProducts = snapshot.docs.map((doc) => Object.assign({ id: doc.id, firestoreId: doc.id }, doc.data()));
+    let fsProducts = [];
+    try {
+      const snapshot = await db.collection('products').get();
+      fsProducts = snapshot.docs.map((doc) => {
+        const d = doc.data() || {};
+        const resolvedCode = String(d.code || d.sku || doc.id).trim();
+        return Object.assign({ id: doc.id, firestoreId: doc.id, code: resolvedCode }, d);
+      });
+    } catch (fsErr) {
+      console.warn('Firestore products read failed, attempting backend catalog load:', fsErr);
+    }
 
-    // Sync Firestore records with MongoDB authoritative catalog (preserves compliance approvals & safety fields)
+    // Sync Firestore records with MongoDB authoritative catalog (preserves compliance approvals, rejections & safety fields)
+    let syncSuccess = false;
     try {
       const syncRes = await adminFetch('/api/admin/products/sync', {
         method: 'POST',
         body: JSON.stringify({ products: fsProducts })
       });
-      const syncData = await syncRes.json();
-      if (syncData && syncData.success && Array.isArray(syncData.products)) {
-        const byCode = new Map(syncData.products.map((p) => [p.code, p]));
-        products = fsProducts.map((fp) => {
-          const mp = byCode.get(fp.code);
-          return mp ? Object.assign({}, fp, mp, { id: fp.id }) : fp;
-        });
-        // Include any MongoDB-only products
-        const fsCodes = new Set(fsProducts.map((p) => p.code));
-        syncData.products.forEach((mp) => {
-          if (!fsCodes.has(mp.code)) {
-            products.push(Object.assign({ id: mp.firestoreId || mp._id }, mp));
-          }
-        });
-      } else {
+      const syncData = await syncRes.json().catch(() => ({}));
+      if (!syncRes.ok || !syncData.success || !Array.isArray(syncData.products)) {
+        throw new Error(syncData.error || `Backend sync failed (HTTP ${syncRes.status})`);
+      }
+
+      const byCode = new Map();
+      const byFsId = new Map();
+      syncData.products.forEach((mp) => {
+        if (mp.code) byCode.set(String(mp.code), mp);
+        if (mp.firestoreId) byFsId.set(String(mp.firestoreId), mp);
+      });
+
+      const usedMongoKeys = new Set();
+      const mergedFromFs = fsProducts.map((fp) => {
+        const mp = byCode.get(String(fp.code)) || byFsId.get(String(fp.firestoreId)) || byCode.get(String(fp.id));
+        if (mp) {
+          usedMongoKeys.add(String(mp.code || mp._id));
+          return Object.assign({}, fp, mp, { id: fp.id, firestoreId: fp.firestoreId });
+        }
+        return fp;
+      });
+
+      // Include any MongoDB-only products (e.g. direct submissions without a Firestore doc)
+      const mongoOnly = syncData.products
+        .filter((mp) => !usedMongoKeys.has(String(mp.code || mp._id)))
+        .map((mp) => Object.assign({}, mp, { id: mp.firestoreId || mp.code || String(mp._id || '') }));
+
+      products = [...mergedFromFs, ...mongoOnly];
+      syncSuccess = true;
+    } catch (syncErr) {
+      console.error('MongoDB product sync error:', syncErr);
+      showComplianceFeedback('Backend sync warning: ' + syncErr.message + ' — showing local catalog.', 'warn');
+    }
+
+    if (!syncSuccess) {
+      try {
+        const fallbackRes = await adminFetch('/api/admin/products');
+        const fallbackData = await fallbackRes.json().catch(() => ({}));
+        if (fallbackRes.ok && fallbackData.success && Array.isArray(fallbackData.products) && fallbackData.products.length > 0 && fsProducts.length === 0) {
+          products = fallbackData.products.map((mp) =>
+            Object.assign({}, mp, { id: mp.firestoreId || mp.code || String(mp._id || '') })
+          );
+        } else {
+          products = fsProducts;
+        }
+      } catch (_) {
         products = fsProducts;
       }
-    } catch (syncErr) {
-      console.warn('MongoDB product sync skipped:', syncErr.message);
-      products = fsProducts;
     }
 
     renderGrid();
@@ -163,6 +327,7 @@ async function loadProducts() {
     if (gridEl) {
       gridEl.innerHTML = '<div class="empty">Could not load products. Check your Firebase config and Firestore rules.</div>';
     }
+    showComplianceFeedback('Failed to load products: ' + err.message, 'err');
   }
 }
 
@@ -210,10 +375,8 @@ function renderGrid() {
     `;
 
     const isAct = p.isActive !== false && p.active !== false;
-    const isAppr = p.isApprovedForSale === true;
-    const statusPill = isAppr
-      ? '<span class="compliance-pill verified">Verified</span>'
-      : '<span class="compliance-pill pending">Unverified</span>';
+    const statusPill = getComplianceStatusPill(p);
+    const keyEnc = encodeURIComponent(getProductKey(p));
 
     return `
       <div class="card ${!isAct ? 'inactive' : ''}">
@@ -224,8 +387,8 @@ function renderGrid() {
           ${priceDisplay}
           <div class="meta">${escapeHtml(p.category || p.material || '')} &middot; ${escapeHtml(p.type || '')}${pack ? ' (' + escapeHtml(pack) + ')' : ''}</div>
           <div class="actions">
-            <button class="secondary" onclick='openForm(${JSON.stringify(p.id || p.code)})'>Edit</button>
-            <button class="danger" onclick='deleteProduct(${JSON.stringify(p.id || p.code)})'>Delete</button>
+            <button type="button" class="secondary" data-key="${keyEnc}" onclick="openForm(decodeURIComponent(this.dataset.key))">Edit</button>
+            <button type="button" class="danger" data-key="${keyEnc}" onclick="deleteProduct(decodeURIComponent(this.dataset.key))">Delete</button>
           </div>
         </div>
       </div>
@@ -273,6 +436,27 @@ function escapeHtml(str) {
 /* ═══════════════════════════════════════
    PRODUCT FORM (ADD / EDIT WITH COMPLIANCE)
 ═══════════════════════════════════════ */
+function syncApprovalFormVisibility(status) {
+  const statusSelect = document.getElementById('f_approvalStatus');
+  const approvedCb = document.getElementById('f_approvedForSale');
+  const rejWrap = document.getElementById('rejectionReasonField');
+  const activeCb = document.getElementById('f_active');
+  if (statusSelect) statusSelect.value = status;
+  if (approvedCb) approvedCb.checked = status === 'verified';
+  if (rejWrap) rejWrap.style.display = status === 'rejected' ? 'block' : 'none';
+  if (activeCb && status === 'rejected') activeCb.checked = false;
+}
+
+function onApprovedCheckboxChange() {
+  const checked = document.getElementById('f_approvedForSale')?.checked;
+  syncApprovalFormVisibility(checked ? 'verified' : 'pending_verification');
+}
+
+function onApprovalStatusSelectChange() {
+  const status = document.getElementById('f_approvalStatus')?.value || 'pending_verification';
+  syncApprovalFormVisibility(status);
+}
+
 function openForm(id) {
   document.getElementById('formError').style.display = 'none';
   document.getElementById('formBackdrop').style.display = 'flex';
@@ -282,10 +466,20 @@ function openForm(id) {
   currentUploadedImage = null;
 
   if (id) {
-    const p = products.find((x) => x.id === id || x.code === id);
-    if (!p) return;
+    const p = findProductByKey(id);
+    if (!p) {
+      closeForm();
+      showComplianceFeedback('Could not locate product "' + id + '" for editing.', 'err');
+      return;
+    }
+    const fsId = getFirestoreDocId(p);
     document.getElementById('formTitle').textContent = 'Edit Cracker & Compliance Details';
-    document.getElementById('productId').value = p.id || p.code;
+    document.getElementById('productId').value = p.id || p.code || '';
+    const fsHidden = document.getElementById('productFirestoreId');
+    if (fsHidden) fsHidden.value = fsId;
+    const origCodeHidden = document.getElementById('productOriginalCode');
+    if (origCodeHidden) origCodeHidden.value = p.code || '';
+
     document.getElementById('f_code').value = p.code || '';
     document.getElementById('f_name').value = p.productName || p.name || '';
     document.getElementById('f_material').value = p.category || p.material || 'sparklers';
@@ -304,7 +498,14 @@ function openForm(id) {
     const extraImgs = Array.isArray(p.images) ? p.images.filter((u) => u && u !== p.image) : [];
     document.getElementById('f_imagesExtra').value = extraImgs.join('\n');
     document.getElementById('f_active').checked = p.isActive !== false && p.active !== false;
-    document.getElementById('f_approvedForSale').checked = p.isApprovedForSale === true;
+    const status = p.approvalStatus === 'rejected'
+      ? 'rejected'
+      : p.isApprovedForSale === true
+      ? 'verified'
+      : 'pending_verification';
+    syncApprovalFormVisibility(status);
+    const rejEl = document.getElementById('f_rejectionReason');
+    if (rejEl) rejEl.value = p.rejectionReason || '';
     document.getElementById('f_approvalNotes').value = p.approvalNotes || '';
     document.getElementById('saveBtn').textContent = 'Update Cracker';
     if (p.image) {
@@ -316,11 +517,17 @@ function openForm(id) {
     document.getElementById('formTitle').textContent = 'Add Cracker';
     document.getElementById('productForm').reset();
     document.getElementById('productId').value = '';
+    const fsHidden = document.getElementById('productFirestoreId');
+    if (fsHidden) fsHidden.value = '';
+    const origCodeHidden = document.getElementById('productOriginalCode');
+    if (origCodeHidden) origCodeHidden.value = '';
     document.getElementById('f_mrp').value = '';
     document.getElementById('f_price').value = '';
     document.getElementById('f_discount').value = '0% OFF';
     document.getElementById('f_active').checked = true;
-    document.getElementById('f_approvedForSale').checked = false;
+    syncApprovalFormVisibility('pending_verification');
+    const rejEl = document.getElementById('f_rejectionReason');
+    if (rejEl) rejEl.value = '';
     document.getElementById('saveBtn').textContent = 'Save Cracker';
   }
 }
@@ -432,6 +639,8 @@ async function saveProduct(e) {
   errEl.style.display = 'none';
 
   const id = document.getElementById('productId').value;
+  const origFsId = (document.getElementById('productFirestoreId')?.value || '').trim();
+  const origCode = (document.getElementById('productOriginalCode')?.value || '').trim();
   const code = document.getElementById('f_code').value.trim();
   const name = document.getElementById('f_name').value.trim();
   const material = document.getElementById('f_material').value;
@@ -445,9 +654,17 @@ async function saveProduct(e) {
   const safetyInstructions = document.getElementById('f_safetyInstructions').value.trim();
   const usageWarnings = document.getElementById('f_usageWarnings').value.trim();
   const extraRaw = document.getElementById('f_imagesExtra').value.trim();
-  const active = document.getElementById('f_active').checked;
-  const isApprovedForSale = document.getElementById('f_approvedForSale').checked;
+  let active = document.getElementById('f_active').checked;
+  const statusSelectVal = document.getElementById('f_approvalStatus')?.value;
+  const approvedCbVal = document.getElementById('f_approvedForSale').checked;
+  const approvalStatus = statusSelectVal || (approvedCbVal ? 'verified' : 'pending_verification');
+  const isApprovedForSale = approvalStatus === 'verified';
+  const rejectionReason = (document.getElementById('f_rejectionReason')?.value || '').trim();
   const approvalNotes = document.getElementById('f_approvalNotes').value.trim();
+
+  if (approvalStatus === 'rejected') {
+    active = false;
+  }
 
   if (!code || !name) {
     errEl.textContent = 'Cracker code and name are required.';
@@ -474,6 +691,11 @@ async function saveProduct(e) {
       errEl.style.display = 'block';
       return false;
     }
+  }
+  if (approvalStatus === 'rejected' && !rejectionReason) {
+    errEl.textContent = 'Please provide a Rejection Reason before saving a rejected status.';
+    errEl.style.display = 'block';
+    return false;
   }
 
   const discountPercentage = Math.round(((mrp - offerPrice) / mrp) * 100);
@@ -503,7 +725,8 @@ async function saveProduct(e) {
     active,
     isActive: active,
     isApprovedForSale,
-    approvalStatus: isApprovedForSale ? 'verified' : 'pending_verification',
+    approvalStatus,
+    rejectionReason: approvalStatus === 'rejected' ? rejectionReason : '',
     approvalNotes,
     updatedAt: firebase.firestore.FieldValue.serverTimestamp()
   };
@@ -517,14 +740,24 @@ async function saveProduct(e) {
   saveBtn.textContent = 'Saving...';
 
   try {
-    const dupe = products.find((p) => p.code === code && p.id !== id);
+    const dupe = products.find((p) => {
+      if (p.code !== code) return false;
+      if (origCode && p.code === origCode) return false;
+      if (origFsId && (p.firestoreId === origFsId || p.id === origFsId)) return false;
+      if (id && (p.id === id || p.code === id || String(p._id || '') === id)) return false;
+      return true;
+    });
     if (dupe) {
       throw new Error('A cracker with this code already exists.');
     }
 
-    let firestoreId = id;
-    if (id) {
-      await db.collection('products').doc(id).set(payload, { merge: true });
+    let firestoreId = origFsId;
+    if (!firestoreId && id && id !== origCode && !/^[0-9a-fA-F]{24}$/.test(id)) {
+      firestoreId = id;
+    }
+
+    if (firestoreId) {
+      await db.collection('products').doc(firestoreId).set(payload, { merge: true });
     } else {
       payload.createdAt = firebase.firestore.FieldValue.serverTimestamp();
       const added = await db.collection('products').add(payload);
@@ -539,21 +772,22 @@ async function saveProduct(e) {
       method: 'POST',
       body: JSON.stringify(backendPayload)
     });
-    const apiData = await apiRes.json();
+    const apiData = await apiRes.json().catch(() => ({}));
     if (!apiRes.ok || !apiData.success) {
-      throw new Error(apiData.error || 'Backend compliance persistence failed');
+      throw new Error(apiData.error || `Backend compliance persistence failed (HTTP ${apiRes.status})`);
     }
 
     closeForm();
     await loadProducts();
     await loadAuditLogs();
+    showComplianceFeedback(`Product "${name}" (${code}) saved cleanly.`, 'ok');
   } catch (err) {
     console.error('Could not save cracker:', err);
     errEl.textContent = 'Could not save cracker: ' + err.message;
     errEl.style.display = 'block';
   } finally {
     saveBtn.disabled = false;
-    saveBtn.textContent = 'Save Cracker';
+    saveBtn.textContent = origCode || id ? 'Update Cracker' : 'Save Cracker';
   }
   return false;
 }
@@ -561,16 +795,22 @@ async function saveProduct(e) {
 async function deleteProduct(id) {
   if (!confirm('Delete this product? This cannot be undone.')) return;
   try {
-    const prod = products.find((p) => p.id === id || p.code === id);
-    if (prod && prod.id) {
-      await db.collection('products').doc(prod.id).delete().catch(() => {});
+    const prod = findProductByKey(id);
+    const fsId = getFirestoreDocId(prod);
+    if (fsId) {
+      await db.collection('products').doc(fsId).delete().catch(() => {});
     }
-    await adminFetch('/api/admin/products/delete', {
+    const delRes = await adminFetch('/api/admin/products/delete', {
       method: 'POST',
-      body: JSON.stringify({ id, code: prod ? prod.code : id })
+      body: JSON.stringify({ id: fsId || id, firestoreId: fsId, code: prod ? prod.code : id })
     });
+    const delData = await delRes.json().catch(() => ({}));
+    if (!delRes.ok || !delData.success) {
+      throw new Error(delData.error || `Failed to delete product (HTTP ${delRes.status})`);
+    }
     await loadProducts();
     await loadAuditLogs();
+    showComplianceFeedback('Product deleted successfully.', 'ok');
   } catch (err) {
     console.error('Could not delete product:', err);
     alert('Could not delete product: ' + err.message);
@@ -612,8 +852,10 @@ async function deleteAllProducts() {
    PRODUCT COMPLIANCE WORKFLOW & AUDIT TRAIL
 ═══════════════════════════════════════ */
 async function syncAndReloadCompliance() {
+  showComplianceFeedback('Syncing catalog & compliance status...', 'warn');
   await loadProducts();
   await loadAuditLogs();
+  showComplianceFeedback('Catalog synchronized.', 'ok');
 }
 
 function renderComplianceQueue() {
@@ -622,8 +864,11 @@ function renderComplianceQueue() {
   if (!tbody) return;
 
   const total = products.length;
-  const verifiedCount = products.filter((p) => p.isApprovedForSale === true && p.isActive !== false && p.active !== false).length;
-  const pendingCount = products.filter((p) => p.isApprovedForSale !== true).length;
+  const verifiedCount = products.filter(
+    (p) => p.isApprovedForSale === true && p.approvalStatus !== 'rejected' && p.isActive !== false && p.active !== false
+  ).length;
+  const rejectedCount = products.filter((p) => p.approvalStatus === 'rejected').length;
+  const pendingCount = products.filter((p) => p.isApprovedForSale !== true && p.approvalStatus !== 'rejected').length;
   const inactiveCount = products.filter((p) => p.isActive === false || p.active === false).length;
 
   if (banner) {
@@ -631,7 +876,8 @@ function renderComplianceQueue() {
     banner.innerHTML =
       `<strong>Catalog Summary:</strong> ${total} total products &middot; ` +
       `<strong>${verifiedCount}</strong> verified &amp; live &middot; ` +
-      `<strong>${pendingCount}</strong> pending verification (hidden from public) &middot; ` +
+      `<strong>${pendingCount}</strong> pending verification &middot; ` +
+      `<strong>${rejectedCount}</strong> rejected &middot; ` +
       `<strong>${inactiveCount}</strong> deactivated.`;
   }
 
@@ -640,11 +886,13 @@ function renderComplianceQueue() {
 
   const filtered = products.filter((p) => {
     const isAct = p.isActive !== false && p.active !== false;
-    const isAppr = p.isApprovedForSale === true;
+    const isAppr = p.isApprovedForSale === true && p.approvalStatus !== 'rejected';
+    const isRej = p.approvalStatus === 'rejected';
     const statusMatch =
       statusFilter === 'all' ||
       (statusFilter === 'verified' && isAppr && isAct) ||
-      (statusFilter === 'pending' && !isAppr) ||
+      (statusFilter === 'pending' && !isAppr && !isRej) ||
+      (statusFilter === 'rejected' && isRej) ||
       (statusFilter === 'inactive' && !isAct);
 
     const text = ((p.code || '') + ' ' + (p.productName || p.name || '') + ' ' + (p.manufacturer || '')).toLowerCase();
@@ -658,10 +906,12 @@ function renderComplianceQueue() {
 
   tbody.innerHTML = filtered.map((p) => {
     const isAct = p.isActive !== false && p.active !== false;
-    const isAppr = p.isApprovedForSale === true;
+    const isAppr = p.isApprovedForSale === true && p.approvalStatus !== 'rejected';
+    const isRej = p.approvalStatus === 'rejected';
     const pack = p.packSize || p.pieces || '';
     const hasSafety = Boolean(p.safetyInstructions && p.usageWarnings && pack);
     const offer = Number(p.offerPrice || p.price || 0);
+    const keyEnc = encodeURIComponent(getProductKey(p));
 
     return `
       <tr>
@@ -678,16 +928,20 @@ function renderComplianceQueue() {
           <div><strong>Safety &amp; Warnings:</strong> ${hasSafety ? '<span style="color:#166534;font-weight:700">Complete</span>' : '<span style="color:#b45309;font-weight:700">Missing required fields</span>'}</div>
         </td>
         <td>
-          ${isAppr ? '<span class="compliance-pill verified">Verified</span>' : '<span class="compliance-pill pending">Unverified</span>'}
+          ${getComplianceStatusPill(p)}
           ${isAct ? '<span class="compliance-pill verified">Active</span>' : '<span class="compliance-pill inactive">Inactive</span>'}
+          ${isRej && p.rejectionReason ? `<div class="rejection-reason-note"><strong>Reason:</strong> ${escapeHtml(p.rejectionReason)}</div>` : ''}
         </td>
         <td>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button type="button" class="secondary" style="padding:5px 9px;font-size:0.76rem" onclick='openForm(${JSON.stringify(p.id || p.code)})'>Edit / Safety</button>
+            <button type="button" class="secondary" style="padding:5px 9px;font-size:0.76rem" data-key="${keyEnc}" onclick="openForm(decodeURIComponent(this.dataset.key))">Edit / Safety</button>
             ${!isAppr
-              ? `<button type="button" class="success" style="padding:5px 9px;font-size:0.76rem" onclick='quickComplianceAction(${JSON.stringify(p.code)}, { isApprovedForSale: true, isActive: true })'>Verify &amp; Approve</button>`
-              : `<button type="button" class="warn-btn" style="padding:5px 9px;font-size:0.76rem" onclick='quickComplianceAction(${JSON.stringify(p.code)}, { isApprovedForSale: false })'>Revoke Approval</button>`}
-            <button type="button" class="secondary" style="padding:5px 9px;font-size:0.76rem" onclick='quickComplianceAction(${JSON.stringify(p.code)}, { isActive: ${!isAct} })'>${isAct ? 'Deactivate' : 'Activate'}</button>
+              ? `<button type="button" class="success" style="padding:5px 9px;font-size:0.76rem" data-key="${keyEnc}" onclick="handleQueueVerifyClick(this)">Verify &amp; Approve</button>`
+              : `<button type="button" class="warn-btn" style="padding:5px 9px;font-size:0.76rem" data-key="${keyEnc}" onclick="quickComplianceAction(decodeURIComponent(this.dataset.key), { isApprovedForSale: false, approvalStatus: 'pending_verification' }, this)">Revoke Approval</button>`}
+            ${!isRej
+              ? `<button type="button" class="danger-outline" style="padding:5px 9px;font-size:0.76rem" data-key="${keyEnc}" onclick="openComplianceActionModal(decodeURIComponent(this.dataset.key), 'reject')">Reject</button>`
+              : ''}
+            <button type="button" class="secondary" style="padding:5px 9px;font-size:0.76rem" data-key="${keyEnc}" onclick="quickComplianceAction(decodeURIComponent(this.dataset.key), { isActive: ${!isAct} }, this)">${isAct ? 'Deactivate' : 'Activate'}</button>
           </div>
         </td>
       </tr>
@@ -695,38 +949,239 @@ function renderComplianceQueue() {
   }).join('');
 }
 
-async function quickComplianceAction(code, changes) {
-  const prod = products.find((p) => p.code === code);
+function handleQueueVerifyClick(btnEl) {
+  const key = decodeURIComponent(btnEl?.dataset?.key || '');
+  const prod = findProductByKey(key);
   if (!prod) return;
-  const reason = prompt('Optional audit note for this compliance change:', changes.isApprovedForSale ? 'Verified product safety and pack details' : 'Compliance status updated');
-  if (reason === null) return;
+  const missing = getMissingComplianceFields(prod);
+  if (missing.length > 0) {
+    openComplianceActionModal(key, 'approve', missing);
+    return;
+  }
+  quickComplianceAction(key, {
+    isApprovedForSale: true,
+    isActive: true,
+    approvalStatus: 'verified',
+    reason: 'Verified product safety and compliance details'
+  }, btnEl);
+}
+
+function openComplianceActionModal(key, mode, missingFields) {
+  const prod = findProductByKey(key);
+  if (!prod) return;
+
+  const backdrop = document.getElementById('complianceActionModalBackdrop');
+  const errEl = document.getElementById('camError');
+  const titleEl = document.getElementById('camTitle');
+  const subEl = document.getElementById('camSubtitle');
+  const approveFields = document.getElementById('camApproveFields');
+  const reasonLabel = document.getElementById('camReasonLabel');
+  const reasonInput = document.getElementById('cam_reason');
+  const submitBtn = document.getElementById('camSubmitBtn');
+
+  if (!backdrop) return;
+  errEl.style.display = 'none';
+  document.getElementById('camProductKey').value = getProductKey(prod);
+  document.getElementById('camMode').value = mode;
+
+  if (mode === 'reject') {
+    titleEl.textContent = `Reject Product: ${prod.productName || prod.name || prod.code}`;
+    subEl.textContent = 'Rejected products are immediately blocked from customer listings, cart additions, and checkout.';
+    approveFields.style.display = 'none';
+    reasonLabel.textContent = 'Rejection Reason * (required)';
+    reasonInput.value = prod.rejectionReason || '';
+    reasonInput.placeholder = 'Enter clear reason for rejection (e.g. missing PESO/manufacturer label, prohibited firework type)...';
+    submitBtn.className = 'danger';
+    submitBtn.textContent = 'Confirm Rejection';
+  } else {
+    const missingText = Array.isArray(missingFields) && missingFields.length > 0
+      ? 'Required compliance details missing before approval: ' + missingFields.join(', ') + '.'
+      : 'Confirm product compliance information and approve for public sale.';
+    titleEl.textContent = `Verify & Approve: ${prod.productName || prod.name || prod.code}`;
+    subEl.textContent = missingText;
+    approveFields.style.display = 'block';
+    document.getElementById('cam_packSize').value = prod.packSize || prod.pieces || '';
+    document.getElementById('cam_manufacturer').value = prod.manufacturer || '';
+    document.getElementById('cam_safetyInstructions').value = prod.safetyInstructions || '';
+    document.getElementById('cam_usageWarnings').value = prod.usageWarnings || '';
+    reasonLabel.textContent = 'Verification / Audit Note (optional)';
+    reasonInput.value = 'Verified product safety and pack details';
+    reasonInput.placeholder = 'Audit note recorded in product compliance trail...';
+    submitBtn.className = 'success';
+    submitBtn.textContent = 'Verify & Approve Product';
+  }
+
+  backdrop.style.display = 'flex';
+}
+
+function closeComplianceActionModal() {
+  const backdrop = document.getElementById('complianceActionModalBackdrop');
+  if (backdrop) backdrop.style.display = 'none';
+}
+
+async function submitComplianceActionModal(e) {
+  e.preventDefault();
+  const key = document.getElementById('camProductKey').value;
+  const mode = document.getElementById('camMode').value;
+  const errEl = document.getElementById('camError');
+  const submitBtn = document.getElementById('camSubmitBtn');
+  errEl.style.display = 'none';
+
+  const reason = document.getElementById('cam_reason').value.trim();
+  const payload = { reason };
+
+  if (mode === 'reject') {
+    if (!reason) {
+      errEl.textContent = 'Please enter a rejection reason.';
+      errEl.style.display = 'block';
+      return false;
+    }
+    payload.action = 'reject';
+    payload.approvalStatus = 'rejected';
+    payload.rejected = true;
+    payload.rejectionReason = reason;
+    payload.isApprovedForSale = false;
+    payload.isActive = false;
+  } else {
+    const packSize = document.getElementById('cam_packSize').value.trim();
+    const manufacturer = document.getElementById('cam_manufacturer').value.trim();
+    const safetyInstructions = document.getElementById('cam_safetyInstructions').value.trim();
+    const usageWarnings = document.getElementById('cam_usageWarnings').value.trim();
+    const missing = [];
+    if (!packSize) missing.push('Quantity / Pack Size');
+    if (!safetyInstructions) missing.push('Applicable Safety Instructions');
+    if (!usageWarnings) missing.push('Usage Warnings');
+    if (missing.length > 0) {
+      errEl.textContent = 'Please provide: ' + missing.join(', ') + '.';
+      errEl.style.display = 'block';
+      return false;
+    }
+    payload.packSize = packSize;
+    payload.manufacturer = manufacturer;
+    payload.safetyInstructions = safetyInstructions;
+    payload.usageWarnings = usageWarnings;
+    payload.isApprovedForSale = true;
+    payload.isActive = true;
+    payload.approvalStatus = 'verified';
+    payload.reason = reason || 'Verified product safety and compliance details';
+  }
+
+  const origText = submitBtn.textContent;
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'Updating...';
+  try {
+    const ok = await quickComplianceAction(key, payload, null, errEl);
+    if (ok) closeComplianceActionModal();
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = origText;
+  }
+  return false;
+}
+
+async function quickComplianceAction(codeOrKey, changes, triggerBtn, modalErrEl) {
+  const prod = findProductByKey(codeOrKey);
+  if (!prod) {
+    const msg = `Could not find product "${codeOrKey}" in loaded catalog. Click Sync & Refresh and retry.`;
+    if (modalErrEl) {
+      modalErrEl.textContent = msg;
+      modalErrEl.style.display = 'block';
+    } else {
+      showComplianceFeedback(msg, 'err');
+      alert(msg);
+    }
+    return false;
+  }
+
+  const isReject = changes.action === 'reject' || changes.approvalStatus === 'rejected' || changes.rejected === true;
+  let reason = changes.reason !== undefined ? changes.reason : undefined;
+  if (reason === undefined) {
+    reason = prompt(
+      isReject ? 'Reason for rejecting this product:' : 'Optional audit note for this compliance change:',
+      changes.isApprovedForSale
+        ? 'Verified product safety and pack details'
+        : isReject
+        ? 'Does not meet verification requirements'
+        : 'Compliance status updated'
+    );
+    if (reason === null) return false;
+  }
+
+  const origBtnText = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Processing...';
+  }
 
   try {
+    const productSnapshot = Object.assign({}, prod);
+    delete productSnapshot._id;
+    delete productSnapshot.createdAt;
+    delete productSnapshot.updatedAt;
+
+    const reqBody = Object.assign(
+      {
+        code: prod.code || codeOrKey,
+        id: prod.id || '',
+        firestoreId: getFirestoreDocId(prod),
+        product: productSnapshot,
+        reason
+      },
+      changes
+    );
+
     const res = await adminFetch('/api/admin/products/compliance', {
       method: 'POST',
-      body: JSON.stringify(Object.assign({ code, reason }, changes))
+      body: JSON.stringify(reqBody)
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
-      alert(data.error || 'Could not update product compliance status.');
-      return;
+      if (data.code === 'MISSING_COMPLIANCE_FIELDS' && !modalErrEl) {
+        openComplianceActionModal(getProductKey(prod), 'approve', data.missingFields);
+        return false;
+      }
+      const errMsg = data.error || `Could not update product compliance status (HTTP ${res.status}).`;
+      if (modalErrEl) {
+        modalErrEl.textContent = errMsg;
+        modalErrEl.style.display = 'block';
+      } else {
+        showComplianceFeedback(errMsg, 'err');
+        alert(errMsg);
+      }
+      return false;
     }
 
-    // Mirror state in Firestore
-    if (prod.id) {
-      await db.collection('products').doc(prod.id).set({
-        active: data.product.isActive,
-        isActive: data.product.isActive,
-        isApprovedForSale: data.product.isApprovedForSale,
-        approvalStatus: data.product.approvalStatus,
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-      }, { merge: true }).catch(() => {});
-    }
-
+    await mirrorComplianceToFirestore(prod, data.product);
     await loadProducts();
     await loadAuditLogs();
+
+    const pName = data.product.productName || data.product.name || prod.code;
+    const statusLabel =
+      data.product.approvalStatus === 'rejected'
+        ? 'Rejected'
+        : data.product.isApprovedForSale
+        ? 'Verified & Approved for Sale'
+        : data.product.isActive === false
+        ? 'Deactivated'
+        : 'Pending Verification';
+    showComplianceFeedback(`Updated "${pName}": ${statusLabel}.`, 'ok');
+    return true;
   } catch (err) {
-    alert('Error updating product compliance: ' + err.message);
+    console.error('Error updating product compliance:', err);
+    const errMsg = 'Error updating product compliance: ' + err.message;
+    if (modalErrEl) {
+      modalErrEl.textContent = errMsg;
+      modalErrEl.style.display = 'block';
+    } else {
+      showComplianceFeedback(errMsg, 'err');
+      alert(errMsg);
+    }
+    return false;
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origBtnText;
+    }
   }
 }
 
@@ -748,16 +1203,22 @@ async function loadAuditLogs() {
     tbody.innerHTML = auditLogs.map((log) => {
       const ts = log.changedAt ? new Date(log.changedAt).toLocaleString('en-IN') : '—';
       const prevStr = log.previousState
-        ? `Active: ${log.previousState.isActive}, Verified: ${log.previousState.isApprovedForSale}`
+        ? `Active: ${log.previousState.isActive}, Status: ${log.previousState.approvalStatus || (log.previousState.isApprovedForSale ? 'verified' : 'pending')}`
         : 'New';
       const newStr = log.newState
-        ? `Active: ${log.newState.isActive}, Verified: ${log.newState.isApprovedForSale}`
+        ? `Active: ${log.newState.isActive}, Status: ${log.newState.approvalStatus || (log.newState.isApprovedForSale ? 'verified' : 'pending')}`
         : 'Deleted';
+      const act = String(log.action || '');
+      const actCls = (act.includes('reject') || act.includes('delete'))
+        ? 'rejected'
+        : (act.includes('approv') || act.includes('activ'))
+        ? 'verified'
+        : 'pending';
       return `
         <tr>
           <td style="white-space:nowrap">${escapeHtml(ts)}</td>
           <td><strong>${escapeHtml(log.productName || '')}</strong><br><small style="font-family:monospace;color:#777">${escapeHtml(log.productCode || '')}</small></td>
-          <td><span class="compliance-pill pending">${escapeHtml(log.action || '')}</span></td>
+          <td><span class="compliance-pill ${actCls}">${escapeHtml(act)}</span></td>
           <td style="font-size:0.78rem">${escapeHtml(prevStr)} &rarr; <strong>${escapeHtml(newStr)}</strong></td>
           <td>${escapeHtml(log.reason || '—')}</td>
           <td>${escapeHtml(log.changedBy || 'Admin')}</td>

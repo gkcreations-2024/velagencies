@@ -508,7 +508,15 @@ function normalizeList(input) {
 
 function normalizeProductRecord(raw = {}, existing = null) {
   const prev = existing || {};
-  const code = String(raw.code !== undefined ? raw.code : prev.code || '').trim();
+  const rawCode = raw.code !== undefined && String(raw.code).trim()
+    ? raw.code
+    : raw.sku !== undefined && String(raw.sku).trim()
+    ? raw.sku
+    : prev.code || prev.sku || raw.firestoreId || raw.id || '';
+  const code = String(rawCode).trim();
+  const prevMongoId = prev._id ? String(prev._id) : '';
+  const rawIdCandidate = raw.id && String(raw.id) !== prevMongoId ? String(raw.id).trim() : '';
+  const firestoreId = String(raw.firestoreId || rawIdCandidate || prev.firestoreId || '').trim();
   const productName = String(
     raw.productName !== undefined
       ? raw.productName
@@ -570,22 +578,48 @@ function normalizeProductRecord(raw = {}, existing = null) {
     raw.manufacturer !== undefined ? raw.manufacturer : prev.manufacturer || ''
   ).trim();
 
-  // Compliance flags: NEVER auto-approve unverified products unless explicitly marked true
+  // Compliance flags: NEVER auto-approve unverified or rejected products
+  const explicitlyRejected = raw.rejected === true || raw.approvalStatus === 'rejected';
   const isActive =
-    raw.isActive !== undefined
+    explicitlyRejected && raw.isActive === undefined && raw.active === undefined
+      ? false
+      : raw.isActive !== undefined
       ? Boolean(raw.isActive)
       : raw.active !== undefined
       ? Boolean(raw.active)
       : prev.isActive !== undefined
       ? Boolean(prev.isActive)
       : true;
-  const isApprovedForSale =
-    raw.isApprovedForSale !== undefined
-      ? Boolean(raw.isApprovedForSale)
-      : prev.isApprovedForSale === true;
+  const isApprovedForSale = explicitlyRejected
+    ? false
+    : raw.isApprovedForSale !== undefined
+    ? Boolean(raw.isApprovedForSale)
+    : prev.isApprovedForSale === true;
+
+  const approvalStatus = isApprovedForSale
+    ? 'verified'
+    : explicitlyRejected
+    ? 'rejected'
+    : raw.approvalStatus
+    ? String(raw.approvalStatus).trim()
+    : prev.approvalStatus && prev.approvalStatus !== 'verified'
+    ? prev.approvalStatus
+    : 'pending_verification';
+
+  const rejectionReason = isApprovedForSale
+    ? ''
+    : String(
+        raw.rejectionReason !== undefined
+          ? raw.rejectionReason
+          : approvalStatus === 'rejected' && raw.approvalNotes !== undefined
+          ? raw.approvalNotes
+          : approvalStatus === 'rejected'
+          ? prev.rejectionReason || prev.approvalNotes || ''
+          : ''
+      ).trim();
 
   return {
-    firestoreId: raw.firestoreId || raw.id || prev.firestoreId || '',
+    firestoreId,
     code,
     sku: code,
     slug: (raw.slug || prev.slug || `${productName}-${code}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')),
@@ -613,14 +647,15 @@ function normalizeProductRecord(raw = {}, existing = null) {
     isApprovedForSale,
     isActive,
     active: isActive,
-    approvalStatus:
-      raw.approvalStatus ||
-      (isApprovedForSale ? 'verified' : prev.approvalStatus || 'pending_verification'),
+    approvalStatus,
+    rejectionReason,
     approvalNotes: String(
       raw.approvalNotes !== undefined ? raw.approvalNotes : prev.approvalNotes || ''
     ).trim(),
-    approvedBy: raw.approvedBy !== undefined ? raw.approvedBy : prev.approvedBy || '',
-    approvedAt: raw.approvedAt !== undefined ? raw.approvedAt : prev.approvedAt || null
+    approvedBy: isApprovedForSale ? (raw.approvedBy !== undefined ? raw.approvedBy : prev.approvedBy || '') : '',
+    approvedAt: isApprovedForSale ? (raw.approvedAt !== undefined ? raw.approvedAt : prev.approvedAt || null) : null,
+    rejectedBy: approvalStatus === 'rejected' ? (raw.rejectedBy !== undefined ? raw.rejectedBy : prev.rejectedBy || '') : '',
+    rejectedAt: approvalStatus === 'rejected' ? (raw.rejectedAt !== undefined ? raw.rejectedAt : prev.rejectedAt || null) : null
   };
 }
 
@@ -839,11 +874,14 @@ async function calculateVerifiedCheckout(rawItems, shippingAddress = {}) {
       continue;
     }
 
-    if (authProd.isApprovedForSale !== true) {
+    if (authProd.isApprovedForSale !== true || authProd.approvalStatus === 'rejected') {
       rejectedItems.push({
         code: authProd.code || lookupKey,
         name: authProd.productName || authProd.name || lookupKey,
-        reason: 'Product has not been verified/approved for sale by the administrator.'
+        reason:
+          authProd.approvalStatus === 'rejected'
+            ? `Product was rejected during verification${authProd.rejectionReason ? ': ' + authProd.rejectionReason : '.'}`
+            : 'Product has not been verified/approved for sale by the administrator.'
       });
       continue;
     }
@@ -1059,18 +1097,22 @@ const server = http.createServer(async (req, res) => {
   if (pathname === '/api/products' && req.method === 'GET') {
     try {
       let products = [];
+      let totalCatalogCount = 0;
       if (productsCollection) {
+        totalCatalogCount = await productsCollection.countDocuments();
         products = await productsCollection
           .find({
             isActive: true,
             active: { $ne: false },
-            isApprovedForSale: true
+            isApprovedForSale: true,
+            approvalStatus: { $ne: 'rejected' }
           })
           .sort({ updatedAt: -1, createdAt: -1 })
           .toArray();
       }
-      return sendJson(res, 200, { success: true, count: products.length, products });
+      return sendJson(res, 200, { success: true, count: products.length, totalCatalogCount, products });
     } catch (err) {
+      console.error('[GET /api/products] Error:', err);
       return sendJson(res, 500, { success: false, error: err.message });
     }
   }
@@ -1083,17 +1125,23 @@ const server = http.createServer(async (req, res) => {
       if (!productsCollection) {
         return sendJson(res, 503, { success: false, error: 'Database not connected' });
       }
+      const orClauses = [{ code }, { sku: code }, { firestoreId: code }];
+      if (/^[0-9a-fA-F]{24}$/.test(code)) {
+        orClauses.push({ _id: new ObjectId(code) });
+      }
       const prod = await productsCollection.findOne({
-        $or: [{ code }, { firestoreId: code }],
+        $or: orClauses,
         isActive: true,
         active: { $ne: false },
-        isApprovedForSale: true
+        isApprovedForSale: true,
+        approvalStatus: { $ne: 'rejected' }
       });
       if (!prod) {
         return sendJson(res, 404, { success: false, error: 'Product not found or not currently verified for sale' });
       }
       return sendJson(res, 200, { success: true, product: prod });
     } catch (err) {
+      console.error('[GET /api/products/:code] Error:', err);
       return sendJson(res, 500, { success: false, error: err.message });
     }
   }
@@ -1810,6 +1858,29 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  async function findAdminProductRecord(identifier, extras = {}) {
+    if (!productsCollection) return null;
+    const candidates = new Set();
+    [identifier, extras.code, extras.sku, extras.firestoreId, extras.id].forEach((val) => {
+      const s = String(val || '').trim();
+      if (s) candidates.add(s);
+    });
+    if (candidates.size === 0) return null;
+
+    const orClauses = [];
+    candidates.forEach((val) => {
+      orClauses.push({ code: val }, { sku: val }, { firestoreId: val });
+      const escaped = val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      orClauses.push({ code: { $regex: `^${escaped}$`, $options: 'i' } });
+      if (/^[0-9a-fA-F]{24}$/.test(val)) {
+        try {
+          orClauses.push({ _id: new ObjectId(val) });
+        } catch (e) {}
+      }
+    });
+    return productsCollection.findOne({ $or: orClauses });
+  }
+
   // GET /api/admin/products -> List all products including unverified/inactive (ADMIN ONLY)
   if (pathname === '/api/admin/products' && req.method === 'GET') {
     const admin = await requireAdmin(req, res);
@@ -1819,6 +1890,7 @@ const server = http.createServer(async (req, res) => {
       const products = await productsCollection.find({}).sort({ updatedAt: -1, createdAt: -1 }).toArray();
       return sendJson(res, 200, { success: true, count: products.length, products });
     } catch (err) {
+      console.error('[GET /api/admin/products] Error:', err);
       return sendJson(res, 500, { success: false, error: err.message });
     }
   }
@@ -1832,30 +1904,57 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       const body = await parseBody(req);
-      const code = String(body.code || '').trim();
+      const code = String(body.code || body.sku || body.firestoreId || body.id || '').trim();
       if (!code) return sendJson(res, 400, { success: false, error: 'Product code is required' });
 
-      const existing = await productsCollection.findOne({ code });
-      const normalized = normalizeProductRecord(body, existing);
+      const existing = await findAdminProductRecord(code, body);
+      const normalized = normalizeProductRecord({ ...body, code }, existing);
+      const now = new Date();
 
-      if (normalized.isApprovedForSale) {
+      const requestedReject = body.approvalStatus === 'rejected' || body.rejected === true;
+      if (requestedReject) {
+        const rejectReasonText = String(body.rejectionReason || body.approvalNotes || body.reason || '').trim();
+        if (!rejectReasonText) {
+          return sendJson(res, 400, {
+            success: false,
+            error: 'Rejection reason is required when marking a product as rejected.'
+          });
+        }
+        normalized.isApprovedForSale = false;
+        normalized.isActive = false;
+        normalized.active = false;
+        normalized.approvalStatus = 'rejected';
+        normalized.rejectionReason = rejectReasonText;
+        normalized.rejectedBy = admin.email || admin.uid;
+        normalized.rejectedAt = now;
+        normalized.approvedBy = '';
+        normalized.approvedAt = null;
+      } else if (normalized.isApprovedForSale) {
         const missing = validateProductReadyForApproval(normalized);
         if (missing.length > 0) {
           return sendJson(res, 400, {
             success: false,
+            code: 'MISSING_COMPLIANCE_FIELDS',
+            missingFields: missing,
             error: `Cannot mark product as verified for sale. Missing required fields: ${missing.join(', ')}`
           });
         }
         normalized.approvedBy = admin.email || admin.uid;
-        normalized.approvedAt = new Date();
+        normalized.approvedAt = now;
         normalized.approvalStatus = 'verified';
+        normalized.rejectionReason = '';
+        normalized.rejectedBy = '';
+        normalized.rejectedAt = null;
       } else {
-        normalized.approvalStatus = body.approvalStatus === 'rejected' ? 'rejected' : 'pending_verification';
+        normalized.approvalStatus = 'pending_verification';
+        normalized.rejectionReason = '';
+        normalized.approvedBy = '';
+        normalized.approvedAt = null;
       }
 
-      const now = new Date();
+      const matchFilter = existing ? { _id: existing._id } : { code: normalized.code };
       await productsCollection.updateOne(
-        { code },
+        matchFilter,
         {
           $set: { ...normalized, updatedAt: now },
           $setOnInsert: { createdAt: now }
@@ -1866,7 +1965,13 @@ const server = http.createServer(async (req, res) => {
       await productAuditCollection.insertOne({
         productCode: normalized.code,
         productName: normalized.productName,
-        action: existing ? 'product_updated' : 'product_created',
+        action: existing
+          ? requestedReject
+            ? 'product_rejected'
+            : normalized.isApprovedForSale && !existing.isApprovedForSale
+            ? 'product_approved'
+            : 'product_updated'
+          : 'product_created',
         previousState: existing
           ? { isActive: existing.isActive, isApprovedForSale: existing.isApprovedForSale, approvalStatus: existing.approvalStatus }
           : null,
@@ -1875,14 +1980,17 @@ const server = http.createServer(async (req, res) => {
           isApprovedForSale: normalized.isApprovedForSale,
           approvalStatus: normalized.approvalStatus
         },
-        reason: String(body.approvalNotes || body.reason || 'Product saved from Admin Dashboard').trim(),
+        reason: String(
+          normalized.rejectionReason || body.approvalNotes || body.reason || 'Product saved from Admin Dashboard'
+        ).trim(),
         changedBy: admin.email || admin.uid,
         changedAt: now
       });
 
-      const saved = await productsCollection.findOne({ code });
+      const saved = await productsCollection.findOne({ code: normalized.code });
       return sendJson(res, 200, { success: true, product: saved });
     } catch (err) {
+      console.error('[POST /api/admin/products] Error:', err);
       return sendJson(res, 500, { success: false, error: err.message });
     }
   }
@@ -1898,17 +2006,43 @@ const server = http.createServer(async (req, res) => {
       let synced = 0;
 
       for (const item of incoming) {
-        const code = String(item.code || item.id || '').trim();
+        const code = String(item.code || item.sku || item.firestoreId || item.id || '').trim();
         if (!code) continue;
-        const existing = await productsCollection.findOne({ code });
+        const existing = await findAdminProductRecord(code, item);
+        const existingStatus = existing && existing.approvalStatus ? existing.approvalStatus : '';
+        const resolvedApprovalStatus =
+          existingStatus ||
+          (item.approvalStatus === 'rejected'
+            ? 'rejected'
+            : existing && existing.isApprovedForSale === true
+            ? 'verified'
+            : item.isApprovedForSale === true
+            ? 'verified'
+            : 'pending_verification');
+
         const merged = normalizeProductRecord(
           {
             ...item,
+            code,
+            firestoreId: item.firestoreId || item.id || (existing && existing.firestoreId) || '',
+            isActive:
+              existing && existing.isActive !== undefined
+                ? existing.isActive
+                : item.isActive !== undefined
+                ? item.isActive
+                : item.active,
             // Preserve existing MongoDB compliance status unless explicitly verified in item AND MongoDB wasn't rejected
             isApprovedForSale:
-              existing && existing.isApprovedForSale !== undefined
+              resolvedApprovalStatus === 'rejected'
+                ? false
+                : existing && existing.isApprovedForSale !== undefined
                 ? existing.isApprovedForSale
                 : item.isApprovedForSale === true,
+            approvalStatus: resolvedApprovalStatus,
+            rejectionReason:
+              (existing && existing.rejectionReason) || item.rejectionReason || '',
+            packSize:
+              (existing && existing.packSize) || item.packSize || item.pieces || '',
             safetyInstructions:
               (existing && existing.safetyInstructions) || item.safetyInstructions || '',
             usageWarnings:
@@ -1918,22 +2052,24 @@ const server = http.createServer(async (req, res) => {
           },
           existing
         );
+        const matchFilter = existing ? { _id: existing._id } : { code: merged.code };
         await productsCollection.updateOne(
-          { code },
+          matchFilter,
           { $set: { ...merged, updatedAt: new Date() }, $setOnInsert: { createdAt: new Date() } },
           { upsert: true }
         );
         synced++;
       }
 
-      const allProducts = await productsCollection.find({}).sort({ updatedAt: -1 }).toArray();
+      const allProducts = await productsCollection.find({}).sort({ updatedAt: -1, createdAt: -1 }).toArray();
       return sendJson(res, 200, { success: true, synced, products: allProducts });
     } catch (err) {
+      console.error('[POST /api/admin/products/sync] Error:', err);
       return sendJson(res, 500, { success: false, error: err.message });
     }
   }
 
-  // POST /api/admin/products/compliance -> Approve / unverify / activate / deactivate / reject product + audit log
+  // POST /api/admin/products/compliance -> Approve / reject / unverify / activate / deactivate product + audit log
   if (pathname === '/api/admin/products/compliance' && req.method === 'POST') {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
@@ -1942,21 +2078,62 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       const body = await parseBody(req);
-      const code = String(body.code || '').trim();
-      if (!code) return sendJson(res, 400, { success: false, error: 'Product code is required' });
+      const identifier = String(body.code || body.sku || body.firestoreId || body.id || '').trim();
+      if (!identifier) {
+        return sendJson(res, 400, { success: false, error: 'Product code or ID is required' });
+      }
 
-      const existing = await productsCollection.findOne({ code });
-      if (!existing) return sendJson(res, 404, { success: false, error: 'Product not found in backend catalog' });
+      let existing = await findAdminProductRecord(identifier, body);
 
-      const nextIsActive = body.isActive !== undefined ? Boolean(body.isActive) : existing.isActive;
-      const nextApproved =
-        body.isApprovedForSale !== undefined ? Boolean(body.isApprovedForSale) : existing.isApprovedForSale;
-      const nextStatus =
-        body.approvalStatus ||
-        (nextApproved ? 'verified' : body.rejected ? 'rejected' : 'pending_verification');
+      // If product was submitted directly in Firestore/UI and hasn't synced to MongoDB yet, upsert it cleanly
+      if (!existing && (body.product || body.productName || body.name)) {
+        const snapshotRaw = body.product && typeof body.product === 'object' ? body.product : body;
+        const snapshotCode = String(
+          body.code || snapshotRaw.code || snapshotRaw.sku || snapshotRaw.firestoreId || snapshotRaw.id || identifier
+        ).trim();
+        const seeded = normalizeProductRecord(
+          {
+            ...snapshotRaw,
+            code: snapshotCode,
+            firestoreId: body.firestoreId || snapshotRaw.firestoreId || snapshotRaw.id || '',
+            isApprovedForSale: false,
+            approvalStatus: 'pending_verification'
+          },
+          null
+        );
+        const seedNow = new Date();
+        await productsCollection.updateOne(
+          { code: seeded.code },
+          { $set: { ...seeded, updatedAt: seedNow }, $setOnInsert: { createdAt: seedNow } },
+          { upsert: true }
+        );
+        existing = await productsCollection.findOne({ code: seeded.code });
+      }
+
+      if (!existing) {
+        return sendJson(res, 404, {
+          success: false,
+          error: `Product "${identifier}" not found in backend catalog. Please refresh and sync products.`
+        });
+      }
+
+      const isRejectAction =
+        body.action === 'reject' || body.approvalStatus === 'rejected' || body.rejected === true;
+      const isApproveAction =
+        !isRejectAction && (body.isApprovedForSale === true || body.approvalStatus === 'verified');
+      const isRevokeAction =
+        !isRejectAction && !isApproveAction && body.isApprovedForSale === false;
 
       const updatedCandidate = {
         ...existing,
+        productName:
+          body.productName !== undefined
+            ? String(body.productName).trim()
+            : body.name !== undefined
+            ? String(body.name).trim()
+            : existing.productName,
+        category:
+          body.category !== undefined ? String(body.category).trim() : existing.category,
         safetyInstructions:
           body.safetyInstructions !== undefined ? String(body.safetyInstructions).trim() : existing.safetyInstructions,
         usageWarnings:
@@ -1967,18 +2144,56 @@ const server = http.createServer(async (req, res) => {
         pieces: body.packSize !== undefined ? String(body.packSize).trim() : existing.pieces
       };
 
-      if (nextApproved) {
+      const now = new Date();
+      let nextIsActive = body.isActive !== undefined ? Boolean(body.isActive) : existing.isActive;
+      let nextApproved = existing.isApprovedForSale === true;
+      let nextStatus = existing.approvalStatus || (nextApproved ? 'verified' : 'pending_verification');
+      let nextRejectionReason = existing.rejectionReason || '';
+      let auditAction = nextIsActive ? 'activated' : 'deactivated';
+
+      if (isApproveAction) {
         const missing = validateProductReadyForApproval(updatedCandidate);
         if (missing.length > 0) {
           return sendJson(res, 400, {
             success: false,
-            error: `Cannot approve "${existing.productName || code}". Missing required compliance data: ${missing.join(', ')}`
+            code: 'MISSING_COMPLIANCE_FIELDS',
+            missingFields: missing,
+            error: `Cannot approve "${existing.productName || existing.code}". Missing required compliance data: ${missing.join(', ')}`
           });
         }
+        nextApproved = true;
+        nextStatus = 'verified';
+        nextIsActive = body.isActive !== undefined ? Boolean(body.isActive) : true;
+        nextRejectionReason = '';
+        auditAction = 'product_approved';
+      } else if (isRejectAction) {
+        nextRejectionReason = String(body.rejectionReason || body.reason || body.approvalNotes || '').trim();
+        if (!nextRejectionReason) {
+          return sendJson(res, 400, {
+            success: false,
+            error: 'A rejection reason is required when rejecting a product.'
+          });
+        }
+        nextApproved = false;
+        nextStatus = 'rejected';
+        nextIsActive = body.isActive !== undefined ? Boolean(body.isActive) : false;
+        auditAction = 'product_rejected';
+      } else if (isRevokeAction) {
+        nextApproved = false;
+        nextStatus = 'pending_verification';
+        nextRejectionReason = '';
+        auditAction = 'verification_revoked';
       }
 
-      const now = new Date();
+      const reasonNote = String(
+        nextRejectionReason || body.reason || body.approvalNotes || existing.approvalNotes || 'Compliance update'
+      ).trim();
+
       const setData = {
+        productName: updatedCandidate.productName,
+        name: updatedCandidate.productName,
+        category: updatedCandidate.category,
+        material: updatedCandidate.category,
         safetyInstructions: updatedCandidate.safetyInstructions,
         usageWarnings: updatedCandidate.usageWarnings,
         manufacturer: updatedCandidate.manufacturer,
@@ -1988,20 +2203,21 @@ const server = http.createServer(async (req, res) => {
         active: nextIsActive,
         isApprovedForSale: nextApproved,
         approvalStatus: nextStatus,
-        approvalNotes: String(body.reason || body.approvalNotes || existing.approvalNotes || '').trim(),
+        rejectionReason: nextRejectionReason,
+        approvalNotes: reasonNote,
         approvedBy: nextApproved ? admin.email || admin.uid : '',
         approvedAt: nextApproved ? now : null,
+        rejectedBy: nextStatus === 'rejected' ? admin.email || admin.uid : '',
+        rejectedAt: nextStatus === 'rejected' ? now : null,
         updatedAt: now
       };
 
-      await productsCollection.updateOne({ code }, { $set: setData });
+      await productsCollection.updateOne({ _id: existing._id }, { $set: setData });
 
       await productAuditCollection.insertOne({
         productCode: existing.code,
-        productName: existing.productName || existing.name,
-        action: nextApproved !== existing.isApprovedForSale
-          ? (nextApproved ? 'approved_for_sale' : 'verification_revoked')
-          : (nextIsActive ? 'activated' : 'deactivated'),
+        productName: updatedCandidate.productName || existing.name,
+        action: auditAction,
         previousState: {
           isActive: existing.isActive,
           isApprovedForSale: existing.isApprovedForSale,
@@ -2012,14 +2228,15 @@ const server = http.createServer(async (req, res) => {
           isApprovedForSale: nextApproved,
           approvalStatus: nextStatus
         },
-        reason: String(body.reason || body.approvalNotes || 'Compliance update').trim(),
+        reason: reasonNote,
         changedBy: admin.email || admin.uid,
         changedAt: now
       });
 
-      const updated = await productsCollection.findOne({ code });
+      const updated = await productsCollection.findOne({ _id: existing._id });
       return sendJson(res, 200, { success: true, product: updated });
     } catch (err) {
+      console.error('[POST /api/admin/products/compliance] Error:', err);
       return sendJson(res, 500, { success: false, error: err.message });
     }
   }
@@ -2033,10 +2250,8 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       const body = await parseBody(req);
-      const code = String(body.code || '').trim();
-      const existing = await productsCollection.findOne({
-        $or: [{ code }, { firestoreId: String(body.id || '') }]
-      });
+      const identifier = String(body.code || body.id || body.firestoreId || '').trim();
+      const existing = await findAdminProductRecord(identifier, body);
       if (existing) {
         await productsCollection.deleteOne({ _id: existing._id });
         await productAuditCollection.insertOne({
@@ -2052,6 +2267,7 @@ const server = http.createServer(async (req, res) => {
       }
       return sendJson(res, 200, { success: true });
     } catch (err) {
+      console.error('[POST /api/admin/products/delete] Error:', err);
       return sendJson(res, 500, { success: false, error: err.message });
     }
   }

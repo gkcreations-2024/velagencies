@@ -89,6 +89,7 @@
             A product must have Pack Size, Applicable Safety Instructions, and Usage Warnings before it can be verified for sale.
           </p>
           <div id="complianceSummaryBanner" class="alert-banner warn">Loading compliance status...</div>
+          <div id="complianceActionFeedback" class="alert-banner" style="display:none"></div>
 
           <div class="toolbar">
             <input type="text" id="complianceSearchInput" placeholder="Filter by code, name, or manufacturer..." style="min-width:260px" oninput="renderComplianceQueue()">
@@ -96,6 +97,7 @@
               <option value="all">All Products</option>
               <option value="pending">Pending Verification</option>
               <option value="verified">Verified for Sale</option>
+              <option value="rejected">Rejected</option>
               <option value="inactive">Deactivated</option>
             </select>
             <button onclick="syncAndReloadCompliance()">&#8635; Sync &amp; Refresh</button>
@@ -509,6 +511,8 @@
       <h2 id="formTitle">Add Cracker</h2>
       <form id="productForm" onsubmit="return saveProduct(event)">
         <input type="hidden" id="productId">
+        <input type="hidden" id="productFirestoreId">
+        <input type="hidden" id="productOriginalCode">
         <div class="field">
           <label>Cracker Code (unique, e.g. CRK-001, SK-101) *</label>
           <input type="text" id="f_code" placeholder="e.g. CRK-001" required>
@@ -602,8 +606,20 @@
           <label for="f_active" style="margin:0">Product Active (isActive)</label>
         </div>
         <div class="field checkbox-field">
-          <input type="checkbox" id="f_approvedForSale">
+          <input type="checkbox" id="f_approvedForSale" onchange="onApprovedCheckboxChange()">
           <label for="f_approvedForSale" style="margin:0"><strong>Verified &amp; Approved for Public Sale (isApprovedForSale)</strong> — requires Pack Size, Safety Instructions &amp; Usage Warnings</label>
+        </div>
+        <div class="field">
+          <label for="f_approvalStatus">Verification Status</label>
+          <select id="f_approvalStatus" onchange="onApprovalStatusSelectChange()">
+            <option value="pending_verification">Pending Verification (Hidden from Public)</option>
+            <option value="verified">Verified &amp; Approved for Public Sale</option>
+            <option value="rejected">Rejected (Blocked from Sale)</option>
+          </select>
+        </div>
+        <div class="field" id="rejectionReasonField" style="display:none">
+          <label for="f_rejectionReason">Rejection Reason * (required when rejecting)</label>
+          <textarea id="f_rejectionReason" style="min-height:60px" placeholder="Explain why this product was rejected (e.g. incomplete safety labels, prohibited item, mismatch in pack details)..."></textarea>
         </div>
         <div class="field">
           <label>Compliance / Audit Note (optional)</label>
@@ -613,6 +629,47 @@
         <div class="modal-actions">
           <button type="button" class="secondary" onclick="closeForm()">Cancel</button>
           <button type="submit" id="saveBtn">Save Cracker</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ═══ GUIDED VERIFY / REJECT COMPLIANCE MODAL ═══ -->
+  <div id="complianceActionModalBackdrop" class="modal-backdrop" style="display:none">
+    <div class="modal" style="max-width:540px">
+      <h2 id="camTitle">Verify &amp; Approve Product</h2>
+      <p id="camSubtitle" style="margin:0 0 12px;font-size:0.86rem;color:#555"></p>
+      <form id="complianceActionForm" onsubmit="return submitComplianceActionModal(event)">
+        <input type="hidden" id="camProductKey">
+        <input type="hidden" id="camMode" value="approve">
+        <div id="camApproveFields">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="field">
+              <label for="cam_packSize">Quantity / Pack Size *</label>
+              <input type="text" id="cam_packSize" placeholder="e.g. 1 Box (10 Pcs)">
+            </div>
+            <div class="field">
+              <label for="cam_manufacturer">Manufacturer Info</label>
+              <input type="text" id="cam_manufacturer" placeholder="Actual manufacturer (if known)">
+            </div>
+          </div>
+          <div class="field">
+            <label for="cam_safetyInstructions">Applicable Safety Instructions *</label>
+            <textarea id="cam_safetyInstructions" placeholder="Verified outdoor safety & storage instructions..."></textarea>
+          </div>
+          <div class="field">
+            <label for="cam_usageWarnings">Usage Warnings *</label>
+            <textarea id="cam_usageWarnings" placeholder="Product-specific warnings (keep away from children, never relight, etc.)..."></textarea>
+          </div>
+        </div>
+        <div class="field">
+          <label id="camReasonLabel" for="cam_reason">Verification / Audit Note</label>
+          <textarea id="cam_reason" style="min-height:64px" placeholder="Enter audit note or rejection reason..."></textarea>
+        </div>
+        <p class="error-text" id="camError"></p>
+        <div class="modal-actions">
+          <button type="button" class="secondary" onclick="closeComplianceActionModal()">Cancel</button>
+          <button type="submit" id="camSubmitBtn" class="success">Verify &amp; Approve</button>
         </div>
       </form>
     </div>

@@ -527,7 +527,8 @@ function normalizeStorefrontProduct(raw) {
     ? raw.images.filter(Boolean)
     : (raw.image ? [raw.image] : []);
   var isActive = raw.isActive !== undefined ? Boolean(raw.isActive) : (raw.active !== false);
-  var isApproved = raw.isApprovedForSale === true;
+  var isRejected = raw.approvalStatus === 'rejected';
+  var isApproved = raw.isApprovedForSale === true && !isRejected;
   return Object.assign({}, raw, {
     productName: name,
     name: name,
@@ -646,10 +647,15 @@ function loadProductsFromFirestore() {
   return fetch('/api/products')
     .then(function (res) { return res.json(); })
     .then(function (data) {
-      if (data && data.success && Array.isArray(data.products) && data.products.length > 0) {
+      if (
+        data &&
+        data.success &&
+        Array.isArray(data.products) &&
+        (data.products.length > 0 || (typeof data.totalCatalogCount === 'number' && data.totalCatalogCount > 0))
+      ) {
         allProducts = data.products
           .map(normalizeStorefrontProduct)
-          .filter(function (p) { return p.isActive && p.active && p.isApprovedForSale === true; });
+          .filter(function (p) { return p.isActive && p.active && p.isApprovedForSale === true && p.approvalStatus !== 'rejected'; });
         productsLoaded = true;
         filterProducts();
         return;
@@ -666,7 +672,7 @@ function loadProductsFromFirestore() {
               d.id = doc.id;
               return normalizeStorefrontProduct(d);
             })
-            .filter(function (p) { return p.isActive && p.active && p.isApprovedForSale === true; });
+            .filter(function (p) { return p.isActive && p.active && p.isApprovedForSale === true && p.approvalStatus !== 'rejected'; });
           allProducts.sort(function (a, b) {
             var at = a.createdAt && a.createdAt.toMillis ? a.createdAt.toMillis() : 0;
             var bt = b.createdAt && b.createdAt.toMillis ? b.createdAt.toMillis() : 0;

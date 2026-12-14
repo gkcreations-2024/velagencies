@@ -633,4 +633,23 @@ button.warn-btn {
   background: #b45309;
   color: #fff;
 }
+button.danger-outline {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+}
+button.danger-outline:hover {
+  background: #fee2e2;
+}
+.rejection-reason-note {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 0.76rem;
+  line-height: 1.35;
+}
+
 
