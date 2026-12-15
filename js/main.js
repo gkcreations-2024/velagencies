@@ -682,41 +682,17 @@ function loadProductsFromFirestore() {
   var grid = document.getElementById('catGrid');
   return storefrontApiFetch('/api/products')
     .then(function (result) {
+      var res = result.res;
       var data = result.data;
-      if (
-        data &&
-        data.success &&
-        Array.isArray(data.products) &&
-        (data.products.length > 0 || (typeof data.totalCatalogCount === 'number' && data.totalCatalogCount > 0))
-      ) {
-        allProducts = data.products
-          .map(normalizeStorefrontProduct)
-          .filter(function (p) { return p.isActive && p.active && p.isApprovedForSale === true && p.approvalStatus !== 'rejected'; });
-        productsLoaded = true;
-        filterProducts();
-        return;
+      if (!res.ok || !data || data.success === false) {
+        throw new Error((data && data.error) || 'Failed to load products from MongoDB Atlas.');
       }
-      // Fallback to Firestore strictly filtered to active AND approved products
-      return db.collection('products')
-        .where('active', '==', true)
-        .where('isApprovedForSale', '==', true)
-        .get()
-        .then(function (snapshot) {
-          allProducts = snapshot.docs
-            .map(function (doc) {
-              var d = doc.data();
-              d.id = doc.id;
-              return normalizeStorefrontProduct(d);
-            })
-            .filter(function (p) { return p.isActive && p.active && p.isApprovedForSale === true && p.approvalStatus !== 'rejected'; });
-          allProducts.sort(function (a, b) {
-            var at = a.createdAt && a.createdAt.toMillis ? a.createdAt.toMillis() : 0;
-            var bt = b.createdAt && b.createdAt.toMillis ? b.createdAt.toMillis() : 0;
-            return bt - at;
-          });
-          productsLoaded = true;
-          filterProducts();
-        });
+      var list = Array.isArray(data.products) ? data.products : [];
+      allProducts = list
+        .map(normalizeStorefrontProduct)
+        .filter(function (p) { return p.isActive && p.active && p.isApprovedForSale === true && p.approvalStatus !== 'rejected'; });
+      productsLoaded = true;
+      filterProducts();
     })
     .catch(function (err) {
       if (grid) {
@@ -1032,16 +1008,26 @@ function submitEnquiry() {
   var productName = document.getElementById('modalName').textContent;
   var productCode = document.getElementById('modalCode').textContent;
 
-  db.collection('enquiries').add({
-    type: 'product',
-    productName: productName,
-    productCode: productCode,
-    name: name,
-    phone: phone,
-    email: email,
-    message: msg,
-    createdAt: firebase.firestore.FieldValue.serverTimestamp()
-  }).catch(function (err) { console.error('Could not save enquiry:', err); });
+  storefrontApiFetch('/api/enquiries', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    keepalive: true,
+    body: JSON.stringify({
+      type: 'product',
+      productName: productName,
+      productCode: productCode,
+      name: name,
+      phone: phone,
+      email: email,
+      message: msg
+    })
+  })
+    .then(function (result) {
+      if (!result.res.ok || !result.data || result.data.success === false) {
+        console.warn('Could not save enquiry to MongoDB:', (result.data && result.data.error) || result.res.status);
+      }
+    })
+    .catch(function (err) { console.error('Could not save enquiry:', err); });
 
   var waMessage = 'New Enquiry — Vel Agencies\n\n' +
     'Product: ' + productName + ' (' + productCode + ')\n' +
@@ -1064,14 +1050,24 @@ function submitContactForm() {
   var msg = document.getElementById('cf-msg').value.trim();
   if (!name || !email) { alert('Please enter your name and email address.'); return; }
 
-  db.collection('enquiries').add({
-    type: 'contact',
-    name: name,
-    email: email,
-    phone: phone,
-    message: msg,
-    createdAt: firebase.firestore.FieldValue.serverTimestamp()
-  }).catch(function (err) { console.error('Could not save enquiry:', err); });
+  storefrontApiFetch('/api/enquiries', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    keepalive: true,
+    body: JSON.stringify({
+      type: 'contact',
+      name: name,
+      email: email,
+      phone: phone,
+      message: msg
+    })
+  })
+    .then(function (result) {
+      if (!result.res.ok || !result.data || result.data.success === false) {
+        console.warn('Could not save contact enquiry to MongoDB:', (result.data && result.data.error) || result.res.status);
+      }
+    })
+    .catch(function (err) { console.error('Could not save enquiry:', err); });
 
   var waMessage = 'New Enquiry — Vel Agencies (Contact Page)\n\n' +
     'Name: ' + name + '\n' +
@@ -1095,20 +1091,27 @@ function subscribeNewsletter() {
   }
   if (!email) { alert('Please enter your email address.'); return; }
 
-  db.collection('newsletter').add({
-    email: email,
-    createdAt: firebase.firestore.FieldValue.serverTimestamp()
-  }).then(function () {
-    alert('Thank you for subscribing to Vel Agencies!');
-  }).catch(function (err) {
-    console.error('Could not save subscription:', err);
-    alert('Thank you for subscribing to Vel Agencies!');
-  });
-
-  fields.forEach(function (id) {
-    var el = document.getElementById(id);
-    if (el) el.value = '';
-  });
+  storefrontApiFetch('/api/newsletter', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: email })
+  })
+    .then(function (result) {
+      var res = result.res;
+      var data = result.data;
+      if (!res.ok || !data || data.success === false) {
+        throw new Error((data && data.error) || 'Could not subscribe right now.');
+      }
+      fields.forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+      alert(data.alreadySubscribed ? 'You are already subscribed to Vel Agencies!' : 'Thank you for subscribing to Vel Agencies!');
+    })
+    .catch(function (err) {
+      console.error('Could not save subscription:', err);
+      alert(err.message || 'Could not save newsletter subscription. Please try again.');
+    });
 }
 
 /* ═══════════════════════════════════════
@@ -1674,26 +1677,6 @@ function handleOrderSubmit(event) {
       var orderNumber = data.orderNumber || orderData.orderNumber || 'ORD-' + Date.now();
       var verifiedTotal = Number(orderData.total) || 0;
       var totalItems = (orderData.items || []).reduce(function (acc, it) { return acc + (it.quantity || 1); }, 0);
-
-      try {
-        if (typeof db !== 'undefined' && db && db.collection) {
-          db.collection('enquiries').add({
-            type: 'cart_order',
-            orderNumber: orderNumber,
-            customerName: name,
-            phone: cleanPhone,
-            city: city,
-            district: district,
-            state: state,
-            pincode: cleanPin,
-            items: orderData.items || cart,
-            totalItems: totalItems,
-            totalPrice: verifiedTotal,
-            policyVersion: orderData.policyAcknowledgement ? orderData.policyAcknowledgement.policyVersion : 1,
-            createdAt: firebase.firestore.FieldValue.serverTimestamp()
-          }).catch(function (e) { console.warn('Firestore backup note:', e); });
-        }
-      } catch (e) {}
 
       cart = [];
       lastRejectedCartItems = [];

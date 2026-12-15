@@ -407,6 +407,7 @@
             <option value="kids">Kids Novelties</option>
           </select>
           <button onclick="openForm()">+ Add Cracker</button>
+          <button class="secondary" onclick="loadProducts()">&#8635; Refresh Products</button>
           <button class="danger" onclick="deleteAllProducts()" style="margin-left:8px">Delete All Products</button>
           <span id="countLabel" style="margin-left:auto;font-size:0.85rem;color:#777"></span>
         </div>
@@ -421,6 +422,7 @@
             <option value="contact">Contact Form</option>
             <option value="cart_order">Cart Orders</option>
           </select>
+          <button class="secondary" onclick="loadEnquiries()">&#8635; Refresh Enquiries</button>
           <button class="danger" onclick="deleteAllEnquiries()" style="margin-left:8px">Clear All Enquiries</button>
           <span id="enquiryCount" style="margin-left:auto;font-size:0.85rem;color:#777"></span>
         </div>
@@ -429,7 +431,9 @@
 
       <div id="newsletterPanel" style="display:none">
         <div class="toolbar">
-          <span id="newsletterCount" style="font-size:0.85rem;color:#777"></span>
+          <button class="secondary" onclick="loadNewsletter()">&#8635; Refresh Newsletter</button>
+          <button class="danger" onclick="deleteAllNewsletter()" style="margin-left:8px">Clear All Subscribers</button>
+          <span id="newsletterCount" style="margin-left:auto;font-size:0.85rem;color:#777"></span>
         </div>
         <div id="newsletterList" class="data-list"></div>
       </div>
@@ -847,9 +851,8 @@
     </div>
   </div>
 
-  <!-- Firebase (compat SDKs) -->
+  <!-- Firebase Auth (compat SDK) -->
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 
   <!-- App config -->

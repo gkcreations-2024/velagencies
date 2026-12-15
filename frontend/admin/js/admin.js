@@ -1,7 +1,8 @@
 /* ═══════════════════════════════════════════════════════════════
    VEL AGENCIES — ADMIN PANEL & COMPLIANCE LOGIC
    Auth: Firebase Authentication (ID Token sent to protected backend APIs)
-   Products: Synced between Firebase Firestore & MongoDB compliance catalog
+   Data: Products, Orders, Enquiries, Newsletter, Categories, Types,
+         Offers, Licence, Policies & Delivery stored & fetched from MongoDB Atlas
    Images: Server-signed Cloudinary or protected MongoDB media fallback
 ═══════════════════════════════════════════════════════════════ */
 
@@ -230,6 +231,7 @@ auth.onAuthStateChanged(async (user) => {
     loadLicenceAdmin();
     loadPoliciesAdmin();
     loadDeliveryAdmin();
+    loadOfferSettings();
   } else {
     document.getElementById('loginScreen').style.display = 'block';
     document.getElementById('appScreen').style.display = 'none';
@@ -261,18 +263,18 @@ function switchTab(tab) {
   });
   if (tab === 'orders') loadOrders();
   if (tab === 'productCompliance') {
-    renderComplianceQueue();
+    loadProducts();
     loadAuditLogs();
   }
-  if (tab === 'products') renderGrid();
+  if (tab === 'products') loadProducts();
   if (tab === 'licence') loadLicenceAdmin();
   if (tab === 'policies') loadPoliciesAdmin();
   if (tab === 'delivery') loadDeliveryAdmin();
   if (tab === 'categories') loadCategories();
   if (tab === 'types') loadTypes();
   if (tab === 'offers') loadOfferSettings();
-  if (tab === 'enquiries') renderEnquiries();
-  if (tab === 'newsletter') renderNewsletter();
+  if (tab === 'enquiries') loadEnquiries();
+  if (tab === 'newsletter') loadNewsletter();
 }
 
 /* ═══════════════════════════════════════
@@ -378,110 +380,26 @@ function showComplianceFeedback(message, type) {
   }, 5000);
 }
 
-async function mirrorComplianceToFirestore(prod, updatedBackend) {
-  const fsDocId = getFirestoreDocId(prod, updatedBackend);
-  if (!fsDocId || typeof db === 'undefined') return;
-  try {
-    await db.collection('products').doc(fsDocId).set({
-      active: updatedBackend.isActive,
-      isActive: updatedBackend.isActive,
-      isApprovedForSale: updatedBackend.isApprovedForSale,
-      approvalStatus: updatedBackend.approvalStatus,
-      rejectionReason: updatedBackend.rejectionReason || '',
-      approvalNotes: updatedBackend.approvalNotes || '',
-      packSize: updatedBackend.packSize || '',
-      pieces: updatedBackend.packSize || '',
-      safetyInstructions: updatedBackend.safetyInstructions || '',
-      usageWarnings: updatedBackend.usageWarnings || '',
-      manufacturer: updatedBackend.manufacturer || '',
-      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-    }, { merge: true });
-  } catch (fsErr) {
-    console.warn('Firestore compliance mirror warning:', fsErr);
-  }
-}
-
 /* ═══════════════════════════════════════
-   PRODUCTS LOAD, SYNC & GRID RENDER
+   PRODUCTS LOAD & GRID RENDER (MongoDB Atlas)
 ═══════════════════════════════════════ */
 async function loadProducts() {
   try {
-    let fsProducts = [];
-    try {
-      const snapshot = await db.collection('products').get();
-      fsProducts = snapshot.docs.map((doc) => {
-        const d = doc.data() || {};
-        const resolvedCode = String(d.code || d.sku || doc.id).trim();
-        return Object.assign({ id: doc.id, firestoreId: doc.id, code: resolvedCode }, d);
-      });
-    } catch (fsErr) {
-      console.warn('Firestore products read failed, attempting backend catalog load:', fsErr);
+    const res = await adminFetch('/api/admin/products');
+    const data = await safeParseApiJson(res, '/api/admin/products');
+    if (!res.ok || !data.success || !Array.isArray(data.products)) {
+      throw new Error(data.error || `Failed to load products from MongoDB Atlas (HTTP ${res.status})`);
     }
-
-    // Sync Firestore records with MongoDB authoritative catalog (preserves compliance approvals, rejections & safety fields)
-    let syncSuccess = false;
-    try {
-      const syncRes = await adminFetch('/api/admin/products/sync', {
-        method: 'POST',
-        body: JSON.stringify({ products: fsProducts })
-      });
-      const syncData = await safeParseApiJson(syncRes, '/api/admin/products/sync');
-      if (!syncRes.ok || !syncData.success || !Array.isArray(syncData.products)) {
-        throw new Error(syncData.error || `Backend sync failed (HTTP ${syncRes.status})`);
-      }
-
-      const byCode = new Map();
-      const byFsId = new Map();
-      syncData.products.forEach((mp) => {
-        if (mp.code) byCode.set(String(mp.code), mp);
-        if (mp.firestoreId) byFsId.set(String(mp.firestoreId), mp);
-      });
-
-      const usedMongoKeys = new Set();
-      const mergedFromFs = fsProducts.map((fp) => {
-        const mp = byCode.get(String(fp.code)) || byFsId.get(String(fp.firestoreId)) || byCode.get(String(fp.id));
-        if (mp) {
-          usedMongoKeys.add(String(mp.code || mp._id));
-          return Object.assign({}, fp, mp, { id: fp.id, firestoreId: fp.firestoreId });
-        }
-        return fp;
-      });
-
-      // Include any MongoDB-only products (e.g. direct submissions without a Firestore doc)
-      const mongoOnly = syncData.products
-        .filter((mp) => !usedMongoKeys.has(String(mp.code || mp._id)))
-        .map((mp) => Object.assign({}, mp, { id: mp.firestoreId || mp.code || String(mp._id || '') }));
-
-      products = [...mergedFromFs, ...mongoOnly];
-      syncSuccess = true;
-    } catch (syncErr) {
-      console.error('MongoDB product sync error:', syncErr);
-      showComplianceFeedback('Backend sync warning: ' + syncErr.message + ' — showing local catalog.', 'warn');
-    }
-
-    if (!syncSuccess) {
-      try {
-        const fallbackRes = await adminFetch('/api/admin/products');
-        const fallbackData = await safeParseApiJson(fallbackRes, '/api/admin/products');
-        if (fallbackRes.ok && fallbackData.success && Array.isArray(fallbackData.products) && fallbackData.products.length > 0 && fsProducts.length === 0) {
-          products = fallbackData.products.map((mp) =>
-            Object.assign({}, mp, { id: mp.firestoreId || mp.code || String(mp._id || '') })
-          );
-        } else {
-          products = fsProducts;
-        }
-      } catch (_) {
-        products = fsProducts;
-      }
-    }
-
+    products = data.products.map((mp) =>
+      Object.assign({}, mp, { id: String(mp._id || mp.code || mp.firestoreId || '') })
+    );
     renderGrid();
     renderComplianceQueue();
   } catch (err) {
     console.error('Failed to load products:', err);
     const gridEl = document.getElementById('grid');
     if (gridEl) {
-      gridEl.innerHTML = '<div class="empty">Could not load products. Check your Firebase config and Firestore rules.</div>';
+      gridEl.innerHTML = '<div class="empty">Could not load products from MongoDB Atlas. Check server and database connection.</div>';
     }
     showComplianceFeedback('Failed to load products: ' + err.message, 'err');
   }
@@ -631,7 +549,7 @@ function openForm(id) {
     }
     const fsId = getFirestoreDocId(p);
     document.getElementById('formTitle').textContent = 'Edit Cracker & Compliance Details';
-    document.getElementById('productId').value = p.id || p.code || '';
+    document.getElementById('productId').value = String(p._id || p.id || p.code || '');
     const fsHidden = document.getElementById('productFirestoreId');
     if (fsHidden) fsHidden.value = fsId;
     const origCodeHidden = document.getElementById('productOriginalCode');
@@ -716,6 +634,7 @@ async function uploadToCloudinary(file) {
   const progressBar = document.getElementById('uploadProgressBar');
   const saveBtn = document.getElementById('saveBtn');
   const errEl = document.getElementById('formError');
+  const origBtnText = saveBtn ? saveBtn.textContent : 'Save Cracker';
 
   progressWrap.style.display = 'block';
   progressBar.style.width = '15%';
@@ -792,7 +711,7 @@ async function uploadToCloudinary(file) {
     throw err;
   } finally {
     saveBtn.disabled = false;
-    saveBtn.textContent = 'Save Cracker';
+    saveBtn.textContent = origBtnText;
   }
 }
 
@@ -890,8 +809,7 @@ async function saveProduct(e) {
     isApprovedForSale,
     approvalStatus,
     rejectionReason: approvalStatus === 'rejected' ? rejectionReason : '',
-    approvalNotes,
-    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    approvalNotes
   };
   if (currentUploadedImage) {
     payload.image = currentUploadedImage.url;
@@ -904,8 +822,8 @@ async function saveProduct(e) {
 
   try {
     const dupe = products.find((p) => {
-      if (p.code !== code) return false;
-      if (origCode && p.code === origCode) return false;
+      if (String(p.code || '').toLowerCase() !== code.toLowerCase()) return false;
+      if (origCode && String(p.code || '').toLowerCase() === origCode.toLowerCase()) return false;
       if (origFsId && (p.firestoreId === origFsId || p.id === origFsId)) return false;
       if (id && (p.id === id || p.code === id || String(p._id || '') === id)) return false;
       return true;
@@ -914,36 +832,24 @@ async function saveProduct(e) {
       throw new Error('A cracker with this code already exists.');
     }
 
-    let firestoreId = origFsId;
-    if (!firestoreId && id && id !== origCode && !/^[0-9a-fA-F]{24}$/.test(id)) {
-      firestoreId = id;
-    }
-
-    if (firestoreId) {
-      await db.collection('products').doc(firestoreId).set(payload, { merge: true });
-    } else {
-      payload.createdAt = firebase.firestore.FieldValue.serverTimestamp();
-      const added = await db.collection('products').add(payload);
-      firestoreId = added.id;
-    }
-
-    // Persist authoritative compliance record & audit trail in MongoDB
-    const backendPayload = Object.assign({}, payload, { firestoreId });
-    delete backendPayload.createdAt;
-    delete backendPayload.updatedAt;
+    const backendPayload = Object.assign({}, payload, {
+      id: id || '',
+      originalCode: origCode || '',
+      firestoreId: origFsId || ''
+    });
     const apiRes = await adminFetch('/api/admin/products', {
       method: 'POST',
       body: JSON.stringify(backendPayload)
     });
     const apiData = await safeParseApiJson(apiRes, '/api/admin/products');
     if (!apiRes.ok || !apiData.success) {
-      throw new Error(apiData.error || `Backend compliance persistence failed (HTTP ${apiRes.status})`);
+      throw new Error(apiData.error || `Backend persistence failed (HTTP ${apiRes.status})`);
     }
 
     closeForm();
     await loadProducts();
     await loadAuditLogs();
-    showComplianceFeedback(`Product "${name}" (${code}) saved cleanly.`, 'ok');
+    showComplianceFeedback(`Product "${name}" (${code}) saved cleanly to MongoDB Atlas.`, 'ok');
   } catch (err) {
     console.error('Could not save cracker:', err);
     errEl.textContent = 'Could not save cracker: ' + err.message;
@@ -960,12 +866,10 @@ async function deleteProduct(id) {
   try {
     const prod = findProductByKey(id);
     const fsId = getFirestoreDocId(prod);
-    if (fsId) {
-      await db.collection('products').doc(fsId).delete().catch(() => {});
-    }
+    const mongoId = prod && prod._id ? String(prod._id) : id;
     const delRes = await adminFetch('/api/admin/products/delete', {
       method: 'POST',
-      body: JSON.stringify({ id: fsId || id, firestoreId: fsId, code: prod ? prod.code : id })
+      body: JSON.stringify({ id: mongoId, firestoreId: fsId, code: prod ? prod.code : id })
     });
     const delData = await safeParseApiJson(delRes, '/api/admin/products/delete');
     if (!delRes.ok || !delData.success) {
@@ -973,7 +877,7 @@ async function deleteProduct(id) {
     }
     await loadProducts();
     await loadAuditLogs();
-    showComplianceFeedback('Product deleted successfully.', 'ok');
+    showComplianceFeedback('Product deleted successfully from MongoDB Atlas.', 'ok');
   } catch (err) {
     console.error('Could not delete product:', err);
     alert('Could not delete product: ' + err.message);
@@ -989,17 +893,9 @@ async function deleteAllProducts() {
   if (!confirmed) return;
 
   const countLabel = document.getElementById('countLabel');
-  countLabel.textContent = 'Deleting all products...';
+  if (countLabel) countLabel.textContent = 'Deleting all products...';
 
   try {
-    const snap = await db.collection('products').get();
-    const BATCH_SIZE = 400;
-    for (let i = 0; i < snap.docs.length; i += BATCH_SIZE) {
-      const batch = db.batch();
-      const chunk = snap.docs.slice(i, i + BATCH_SIZE);
-      chunk.forEach((doc) => batch.delete(doc.ref));
-      await batch.commit();
-    }
     const delAllRes = await adminFetch('/api/admin/products/delete-all', { method: 'POST' });
     const delAllData = await safeParseApiJson(delAllRes, '/api/admin/products/delete-all');
     if (!delAllRes.ok || !delAllData.success) {
@@ -1007,7 +903,7 @@ async function deleteAllProducts() {
     }
     await loadProducts();
     await loadAuditLogs();
-    alert('All products have been removed successfully.');
+    alert('All products have been removed from MongoDB Atlas.');
   } catch (err) {
     console.error('Could not delete all products:', err);
     alert('Could not delete all products: ' + err.message);
@@ -1318,7 +1214,6 @@ async function quickComplianceAction(codeOrKey, changes, triggerBtn, modalErrEl)
       return false;
     }
 
-    await mirrorComplianceToFirestore(prod, data.product);
     await loadProducts();
     await loadAuditLogs();
 
@@ -1709,21 +1604,30 @@ async function saveDeliverySettings(e) {
 }
 
 /* ═══════════════════════════════════════
-   ENQUIRIES & NEWSLETTER
+   ENQUIRIES & NEWSLETTER (MongoDB Atlas)
 ═══════════════════════════════════════ */
 function formatTimestamp(ts) {
-  if (!ts || !ts.toDate) return '—';
-  return ts.toDate().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+  if (!ts) return '—';
+  const d = typeof ts.toDate === 'function' ? ts.toDate() : (ts instanceof Date ? ts : new Date(ts));
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 async function loadEnquiries() {
+  const list = document.getElementById('enquiryList');
   try {
-    const snapshot = await db.collection('enquiries').orderBy('createdAt', 'desc').get();
-    enquiries = snapshot.docs.map((doc) => Object.assign({ id: doc.id }, doc.data()));
+    const res = await adminFetch('/api/admin/enquiries');
+    const data = await safeParseApiJson(res, '/api/admin/enquiries');
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `Failed to load enquiries (HTTP ${res.status})`);
+    }
+    enquiries = Array.isArray(data.enquiries) ? data.enquiries : [];
     renderEnquiries();
   } catch (err) {
     console.error('Failed to load enquiries:', err);
-    document.getElementById('enquiryList').innerHTML = '<div class="empty">Could not load enquiries.</div>';
+    if (list) {
+      list.innerHTML = `<div class="empty">${escapeHtml(err.message || 'Could not load enquiries from MongoDB Atlas.')}</div>`;
+    }
   }
 }
 
@@ -1740,33 +1644,64 @@ function renderEnquiries() {
   }
 
   list.innerHTML = filtered.map((e) => {
+    const rowId = String(e._id || e.id || '');
     const productLine = e.type === 'product'
       ? `<div class="row-meta"><strong>Product:</strong> ${escapeHtml(e.productName || '')} (${escapeHtml(e.productCode || '')})</div>`
+      : '';
+    const orderLine = e.type === 'cart_order'
+      ? `<div class="row-meta"><strong>Order:</strong> ${escapeHtml(e.orderNumber || '—')} &middot; ${Number(e.totalItems || 0)} item(s) &middot; ₹${Number(e.totalPrice || 0).toLocaleString('en-IN')}${e.city ? ` &middot; ${escapeHtml(e.city)}${e.state ? ', ' + escapeHtml(e.state) : ''}` : ''}</div>`
       : '';
     const phoneLine = e.phone ? `<div class="row-meta"><strong>Phone:</strong> <a href="tel:${escapeHtml(e.phone)}">${escapeHtml(e.phone)}</a></div>` : '';
     const emailLine = e.email ? `<div class="row-meta"><strong>Email:</strong> <a href="mailto:${escapeHtml(e.email)}">${escapeHtml(e.email)}</a></div>` : '';
     const msgLine = e.message ? `<div class="row-meta"><strong>Message:</strong> ${escapeHtml(e.message)}</div>` : '';
+    const delBtn = rowId
+      ? `<button type="button" class="danger" style="padding:3px 9px;font-size:0.74rem;margin-left:8px" onclick="deleteEnquiry('${escapeHtml(rowId)}')">Delete</button>`
+      : '';
     return `
       <div class="data-row">
         <div class="row-head">
           <span class="row-type">${escapeHtml(e.type || 'enquiry')}</span>
-          <span class="row-date">${formatTimestamp(e.createdAt)}</span>
+          <span class="row-date">${formatTimestamp(e.createdAt)}${delBtn}</span>
         </div>
         <div class="row-name">${escapeHtml(e.name || e.customerName || 'Anonymous')}</div>
-        ${productLine}${phoneLine}${emailLine}${msgLine}
+        ${productLine}${orderLine}${phoneLine}${emailLine}${msgLine}
       </div>
     `;
   }).join('');
 }
 
-async function loadNewsletter() {
+async function deleteEnquiry(id) {
+  if (!id || !confirm('Delete this enquiry?')) return;
   try {
-    const snapshot = await db.collection('newsletter').orderBy('createdAt', 'desc').get();
-    newsletterEntries = snapshot.docs.map((doc) => Object.assign({ id: doc.id }, doc.data()));
+    const res = await adminFetch('/api/admin/enquiries/delete', {
+      method: 'POST',
+      body: JSON.stringify({ id })
+    });
+    const data = await safeParseApiJson(res, '/api/admin/enquiries/delete');
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || 'Failed to delete enquiry');
+    }
+    await loadEnquiries();
+  } catch (err) {
+    alert('Error deleting enquiry: ' + err.message);
+  }
+}
+
+async function loadNewsletter() {
+  const list = document.getElementById('newsletterList');
+  try {
+    const res = await adminFetch('/api/admin/newsletter');
+    const data = await safeParseApiJson(res, '/api/admin/newsletter');
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `Failed to load newsletter subscribers (HTTP ${res.status})`);
+    }
+    newsletterEntries = Array.isArray(data.subscribers) ? data.subscribers : [];
     renderNewsletter();
   } catch (err) {
     console.error('Failed to load newsletter:', err);
-    document.getElementById('newsletterList').innerHTML = '<div class="empty">Could not load newsletter sign-ups.</div>';
+    if (list) {
+      list.innerHTML = `<div class="empty">${escapeHtml(err.message || 'Could not load newsletter sign-ups from MongoDB Atlas.')}</div>`;
+    }
   }
 }
 
@@ -1780,15 +1715,55 @@ function renderNewsletter() {
     return;
   }
 
-  list.innerHTML = newsletterEntries.map((e) => `
-    <div class="data-row">
-      <div class="row-head">
-        <span class="row-type">Subscriber</span>
-        <span class="row-date">${formatTimestamp(e.createdAt)}</span>
+  list.innerHTML = newsletterEntries.map((e) => {
+    const rowId = String(e._id || e.id || '');
+    const delBtn = rowId
+      ? `<button type="button" class="danger" style="padding:3px 9px;font-size:0.74rem;margin-left:8px" onclick="deleteSubscriber('${escapeHtml(rowId)}')">Remove</button>`
+      : '';
+    return `
+      <div class="data-row">
+        <div class="row-head">
+          <span class="row-type">Subscriber</span>
+          <span class="row-date">${formatTimestamp(e.createdAt)}${delBtn}</span>
+        </div>
+        <div class="row-name"><a href="mailto:${escapeHtml(e.email)}">${escapeHtml(e.email)}</a></div>
       </div>
-      <div class="row-name"><a href="mailto:${escapeHtml(e.email)}">${escapeHtml(e.email)}</a></div>
-    </div>
-  `).join('');
+    `;
+  }).join('');
+}
+
+async function deleteSubscriber(id) {
+  if (!id || !confirm('Remove this newsletter subscriber?')) return;
+  try {
+    const res = await adminFetch('/api/admin/newsletter/delete', {
+      method: 'POST',
+      body: JSON.stringify({ id })
+    });
+    const data = await safeParseApiJson(res, '/api/admin/newsletter/delete');
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || 'Failed to remove subscriber');
+    }
+    await loadNewsletter();
+  } catch (err) {
+    alert('Error removing subscriber: ' + err.message);
+  }
+}
+
+async function deleteAllNewsletter() {
+  if (!newsletterEntries || newsletterEntries.length === 0) { alert('No newsletter subscribers to delete.'); return; }
+  if (!confirm(`Delete ALL ${newsletterEntries.length} newsletter subscribers from MongoDB Atlas?`)) return;
+  try {
+    const res = await adminFetch('/api/admin/newsletter/delete-all', { method: 'POST' });
+    const data = await safeParseApiJson(res, '/api/admin/newsletter/delete-all');
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || 'Failed to clear newsletter subscribers');
+    }
+    newsletterEntries = [];
+    renderNewsletter();
+    alert(`All newsletter subscribers cleared (${data.deleted || 0} deleted).`);
+  } catch (err) {
+    alert('Error clearing newsletter subscribers: ' + err.message);
+  }
 }
 
 /* ═══════════════════════════════════════
@@ -2187,19 +2162,16 @@ async function deleteAllOrders() {
 
 async function deleteAllEnquiries() {
   if (!enquiries || enquiries.length === 0) { alert('No enquiries to delete.'); return; }
-  if (!confirm(`Delete ALL ${enquiries.length} enquiries?`)) return;
+  if (!confirm(`Delete ALL ${enquiries.length} enquiries from MongoDB Atlas?`)) return;
   try {
-    const snap = await db.collection('enquiries').get();
-    const batch = db.batch ? db.batch() : null;
-    if (batch) {
-      snap.docs.forEach((doc) => batch.delete(doc.ref));
-      await batch.commit();
-    } else {
-      await Promise.all(snap.docs.map((doc) => doc.ref.delete()));
+    const res = await adminFetch('/api/admin/enquiries/delete-all', { method: 'POST' });
+    const data = await safeParseApiJson(res, '/api/admin/enquiries/delete-all');
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || 'Failed to clear enquiries');
     }
     enquiries = [];
     renderEnquiries();
-    alert('All enquiries cleared.');
+    alert(`All enquiries cleared (${data.deleted || 0} deleted).`);
   } catch (err) {
     alert('Error deleting enquiries: ' + err.message);
   }

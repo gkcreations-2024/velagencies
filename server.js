@@ -1,6 +1,7 @@
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
+const dns = require('dns');
 const fs = require('fs');
 const path = require('path');
 const { MongoClient, ObjectId } = require('mongodb');
@@ -52,6 +53,9 @@ let productsCollection = null;
 let productAuditCollection = null;
 let complianceDocsCollection = null;
 let mediaCollection = null;
+let enquiriesCollection = null;
+let newsletterCollection = null;
+let adminUsersCollection = null;
 let mongoConnectPromise = null;
 let mongoSeedDone = false;
 let mongoLastError = '';
@@ -184,7 +188,7 @@ const DEFAULT_POLICIES_DATA = {
     'Orders for prohibited or restricted areas will not be accepted. Shipping charges and tax breakdowns are displayed transparently prior to checkout confirmation. Customers must provide accurate address, district, state, and 6-digit pincode details and comply with all local statutory rules.',
   privacyPolicy:
     'M/s. VEL AGENCIES collects only the customer details necessary to process orders, validate delivery serviceability, generate invoices, and answer enquiries (such as name, phone number, email, and delivery address).\n\n' +
-    'Order records and compliance acknowledgements are stored securely in MongoDB, and customer enquiries/newsletter signups are recorded in Firebase Firestore. We do not sell personal information to third parties. To request access or deletion of your data, contact hsr.velagencies@gmail.com or +91 9443430634.',
+    'Order records, compliance acknowledgements, customer enquiries, and newsletter signups are stored securely in MongoDB Atlas. We do not sell personal information to third parties. To request access or deletion of your data, contact hsr.velagencies@gmail.com or +91 9443430634.',
   safetyGuide:
     '1. Always read and follow the manufacturer-specific instructions and usage warnings printed on every firework package.\n' +
     '2. Store fireworks in a cool, dry place away from heat sources, open flames, electrical sparks, and out of reach of children.\n' +
@@ -220,20 +224,50 @@ const DEFAULT_TAX_CONFIG = {
 // ═══════════════════════════════════════════
 // DATABASE INITIALIZATION
 // ═══════════════════════════════════════════
+async function connectMongoClientWithDnsFallback() {
+  if (!mongoClient) {
+    mongoClient = new MongoClient(MONGO_URI, {
+      serverSelectionTimeoutMS: 8000,
+      connectTimeoutMS: 8000,
+      maxPoolSize: 10
+    });
+  }
+  try {
+    await mongoClient.connect();
+  } catch (err) {
+    const msg = String((err && err.message) || '');
+    const servers = typeof dns.getServers === 'function' ? dns.getServers() : [];
+    const isLoopbackOnly =
+      servers.length === 0 || servers.every((s) => s === '127.0.0.1' || s === '::1');
+    if (
+      MONGO_URI.startsWith('mongodb+srv://') &&
+      (msg.includes('querySrv') || err.code === 'ECONNREFUSED') &&
+      isLoopbackOnly
+    ) {
+      console.warn('Loopback-only Node DNS failed SRV lookup; retrying MongoDB Atlas with public DNS [8.8.8.8, 1.1.1.1]...');
+      try {
+        await mongoClient.close().catch(() => {});
+      } catch (_) {}
+      dns.setServers(['8.8.8.8', '1.1.1.1']);
+      mongoClient = new MongoClient(MONGO_URI, {
+        serverSelectionTimeoutMS: 8000,
+        connectTimeoutMS: 8000,
+        maxPoolSize: 10
+      });
+      await mongoClient.connect();
+      return;
+    }
+    throw err;
+  }
+}
+
 async function initMongo() {
   if (db && productsCollection) return true;
   if (mongoConnectPromise) return mongoConnectPromise;
 
   mongoConnectPromise = (async () => {
     try {
-      if (!mongoClient) {
-        mongoClient = new MongoClient(MONGO_URI, {
-          serverSelectionTimeoutMS: 8000,
-          connectTimeoutMS: 8000,
-          maxPoolSize: 10
-        });
-      }
-      await mongoClient.connect();
+      await connectMongoClientWithDnsFallback();
       db = mongoClient.db(DB_NAME);
       ordersCollection = db.collection('orders');
       categoriesCollection = db.collection('categories');
@@ -243,6 +277,9 @@ async function initMongo() {
       productAuditCollection = db.collection('product_audit_logs');
       complianceDocsCollection = db.collection('compliance_documents');
       mediaCollection = db.collection('media_uploads');
+      enquiriesCollection = db.collection('enquiries');
+      newsletterCollection = db.collection('newsletter');
+      adminUsersCollection = db.collection('admin_users');
       mongoLastError = '';
       console.log(`Connected to MongoDB: ${DB_NAME}`);
 
@@ -263,6 +300,9 @@ async function initMongo() {
       productAuditCollection = null;
       complianceDocsCollection = null;
       mediaCollection = null;
+      enquiriesCollection = null;
+      newsletterCollection = null;
+      adminUsersCollection = null;
       mongoClient = null;
       mongoConnectPromise = null;
       return false;
@@ -534,6 +574,32 @@ async function requireAdmin(req, res) {
   } catch (err) {
     sendJson(res, err.statusCode || 401, { success: false, error: 'Unauthorized: ' + err.message });
     return null;
+  }
+}
+
+async function recordAdminLoginInMongo(adminIdentity, req) {
+  if (!adminUsersCollection || !adminIdentity || !adminIdentity.uid) return;
+  try {
+    const now = new Date();
+    const ip = String((req && req.headers && req.headers['x-forwarded-for']) || (req && req.socket && req.socket.remoteAddress) || '').trim();
+    await adminUsersCollection.updateOne(
+      { uid: adminIdentity.uid },
+      {
+        $set: {
+          uid: adminIdentity.uid,
+          email: adminIdentity.email || '',
+          name: adminIdentity.name || adminIdentity.email || '',
+          lastLoginAt: now,
+          lastIp: ip,
+          updatedAt: now
+        },
+        $setOnInsert: { createdAt: now },
+        $inc: { loginCount: 1 }
+      },
+      { upsert: true }
+    );
+  } catch (err) {
+    console.warn('Could not record admin login in MongoDB:', err.message);
   }
 }
 
@@ -876,13 +942,6 @@ async function resolveAuthoritativeCatalogMap() {
       if (p._id) map.set(String(p._id), p);
     });
   }
-  if (map.size === 0) {
-    const fsProds = await fetchPublicProductsFromFirestore();
-    fsProds.forEach((p) => {
-      if (p.code) map.set(String(p.code), p);
-      if (p.firestoreId) map.set(String(p.firestoreId), p);
-    });
-  }
   return map;
 }
 
@@ -1091,6 +1150,7 @@ async function requestHandler(req, res) {
 
         if (suppliedToken) {
           const adminIdentity = await verifyFirebaseIdToken(suppliedToken);
+          await recordAdminLoginInMongo(adminIdentity, req);
           return sendJson(res, 200, {
             success: true,
             idToken: suppliedToken,
@@ -1142,6 +1202,7 @@ async function requestHandler(req, res) {
         }
 
         const adminIdentity = await verifyFirebaseIdToken(fbResp.data.idToken);
+        await recordAdminLoginInMongo(adminIdentity, req);
         return sendJson(res, 200, {
           success: true,
           idToken: fbResp.data.idToken,
@@ -1501,6 +1562,30 @@ async function requestHandler(req, res) {
       };
 
       const result = await ordersCollection.insertOne(orderDoc);
+      if (enquiriesCollection) {
+        try {
+          await enquiriesCollection.insertOne({
+            type: 'cart_order',
+            orderNumber: orderDoc.orderNumber,
+            customerName: shippingAddress.name,
+            name: shippingAddress.name,
+            phone: shippingAddress.phone,
+            email: shippingAddress.email || '',
+            city: shippingAddress.city,
+            district: shippingAddress.district,
+            state: shippingAddress.state,
+            pincode: shippingAddress.pincode,
+            items: orderDoc.items,
+            totalItems: orderDoc.items.reduce((acc, it) => acc + (Number(it.quantity) || 1), 0),
+            totalPrice: orderDoc.total,
+            policyVersion: orderDoc.policyAcknowledgement.policyVersion,
+            message: orderDoc.notes || '',
+            createdAt: orderDoc.createdAt
+          });
+        } catch (enqErr) {
+          console.warn('Could not log cart_order into enquiries collection:', enqErr.message);
+        }
+      }
       return sendJson(res, 201, {
         success: true,
         orderId: result.insertedId,
@@ -2057,7 +2142,7 @@ async function requestHandler(req, res) {
   async function findAdminProductRecord(identifier, extras = {}) {
     if (!productsCollection) return null;
     const candidates = new Set();
-    [identifier, extras.code, extras.sku, extras.firestoreId, extras.id].forEach((val) => {
+    [identifier, extras.originalCode, extras.code, extras.sku, extras.firestoreId, extras.id].forEach((val) => {
       const s = String(val || '').trim();
       if (s) candidates.add(s);
     });
@@ -2109,7 +2194,20 @@ async function requestHandler(req, res) {
       const code = String(body.code || adminProdParamCode || body.sku || body.firestoreId || body.id || '').trim();
       if (!code) return sendJson(res, 400, { success: false, error: 'Product code is required' });
 
-      const existing = await findAdminProductRecord(code, body);
+      const existing = await findAdminProductRecord(
+        body.id || body.originalCode || adminProdParamCode || body.firestoreId || code,
+        body
+      );
+      if (existing && String(existing.code || '').toLowerCase() !== code.toLowerCase()) {
+        const escapedCode = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const duplicate = await productsCollection.findOne({
+          _id: { $ne: existing._id },
+          code: { $regex: `^${escapedCode}$`, $options: 'i' }
+        });
+        if (duplicate) {
+          return sendJson(res, 409, { success: false, error: 'A cracker with this code already exists.' });
+        }
+      }
       const normalized = normalizeProductRecord({ ...body, code }, existing);
       const now = new Date();
 
@@ -2547,10 +2645,11 @@ async function requestHandler(req, res) {
     const folder = process.env.CLOUDINARY_FOLDER || 'vel agencies';
 
     if (!apiKey || !apiSecret) {
-      return sendJson(res, 501, {
+      return sendJson(res, 200, {
         success: false,
         fallbackAvailable: true,
-        error: 'Server Cloudinary credentials (CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET) are not configured in .env.'
+        storage: 'mongodb',
+        message: 'Cloudinary credentials not configured; storing media in MongoDB Atlas.'
       });
     }
     const timestamp = Math.floor(Date.now() / 1000);
@@ -2659,10 +2758,12 @@ async function requestHandler(req, res) {
       if (!id || !name) return sendJson(res, 400, { success: false, error: 'Category ID and name are required' });
       let filter;
       try { filter = { _id: new ObjectId(id) }; } catch (e) { filter = { slug: id }; }
+      const existing = await categoriesCollection.findOne(filter);
+      if (!existing) return sendJson(res, 404, { success: false, error: 'Category not found' });
       const cleanSlug = (slug || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')).trim();
 
       const dup = await categoriesCollection.findOne({
-        _id: { $ne: filter._id },
+        _id: { $ne: existing._id },
         $or: [
           { name: { $regex: '^' + name.trim().replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&') + '$', $options: 'i' } },
           { slug: cleanSlug }
@@ -2670,7 +2771,7 @@ async function requestHandler(req, res) {
       });
       if (dup) return sendJson(res, 409, { success: false, error: 'Another category with this name or slug already exists' });
 
-      await categoriesCollection.updateOne(filter, {
+      await categoriesCollection.updateOne({ _id: existing._id }, {
         $set: { name: name.trim(), slug: cleanSlug, description: (description || '').trim(), updatedAt: new Date() }
       });
       return sendJson(res, 200, { success: true });
@@ -2764,10 +2865,12 @@ async function requestHandler(req, res) {
       if (!id || !name) return sendJson(res, 400, { success: false, error: 'Type ID and name are required' });
       let filter;
       try { filter = { _id: new ObjectId(id) }; } catch (e) { filter = { slug: id }; }
+      const existing = await typesCollection.findOne(filter);
+      if (!existing) return sendJson(res, 404, { success: false, error: 'Cracker type not found' });
       const cleanSlug = (slug || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')).trim();
 
       const dup = await typesCollection.findOne({
-        _id: { $ne: filter._id },
+        _id: { $ne: existing._id },
         $or: [
           { name: { $regex: '^' + name.trim().replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&') + '$', $options: 'i' } },
           { slug: cleanSlug }
@@ -2775,7 +2878,7 @@ async function requestHandler(req, res) {
       });
       if (dup) return sendJson(res, 409, { success: false, error: 'Another cracker type with this name or slug already exists' });
 
-      await typesCollection.updateOne(filter, {
+      await typesCollection.updateOne({ _id: existing._id }, {
         $set: {
           name: name.trim(),
           slug: cleanSlug,
@@ -2876,6 +2979,175 @@ async function requestHandler(req, res) {
         message: `Storewide offer set to ${percentage}% OFF successfully.`,
         offer: updateData
       });
+    } catch (err) {
+      return sendJson(res, 500, { success: false, error: err.message });
+    }
+  }
+
+  // ═══════════════════════════════════════════
+  // ENQUIRIES & NEWSLETTER APIs (MongoDB Atlas)
+  // ═══════════════════════════════════════════
+
+  // POST /api/enquiries -> Save product enquiry or contact form message into MongoDB Atlas (PUBLIC)
+  if (pathname === '/api/enquiries' && req.method === 'POST') {
+    if (!enquiriesCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
+    try {
+      const body = await parseBody(req);
+      const type = String(body.type || 'contact').trim().toLowerCase();
+      const name = String(body.name || body.customerName || '').trim();
+      const phone = String(body.phone || '').trim();
+      const email = String(body.email || '').trim();
+      const message = String(body.message || '').trim();
+      const productName = String(body.productName || '').trim();
+      const productCode = String(body.productCode || '').trim();
+
+      if (!name) {
+        return sendJson(res, 400, { success: false, error: 'Customer name is required.' });
+      }
+      if (type === 'product' && !phone) {
+        return sendJson(res, 400, { success: false, error: 'Phone number is required for product enquiries.' });
+      }
+      if (type === 'contact' && !email && !phone) {
+        return sendJson(res, 400, { success: false, error: 'Email or phone number is required.' });
+      }
+
+      const now = new Date();
+      const doc = {
+        type,
+        name,
+        customerName: name,
+        phone,
+        email,
+        message,
+        productName,
+        productCode,
+        createdAt: now,
+        updatedAt: now
+      };
+      const result = await enquiriesCollection.insertOne(doc);
+      return sendJson(res, 201, {
+        success: true,
+        enquiry: { ...doc, _id: result.insertedId }
+      });
+    } catch (err) {
+      return sendJson(res, 500, { success: false, error: err.message });
+    }
+  }
+
+  // GET /api/admin/enquiries -> List all enquiries stored in MongoDB Atlas (ADMIN ONLY)
+  if (pathname === '/api/admin/enquiries' && req.method === 'GET') {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    if (!enquiriesCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
+    try {
+      const type = String(urlObj.searchParams.get('type') || '').trim().toLowerCase();
+      const filter = type && type !== 'all' ? { type } : {};
+      const enquiries = await enquiriesCollection.find(filter).sort({ createdAt: -1 }).limit(500).toArray();
+      return sendJson(res, 200, { success: true, count: enquiries.length, enquiries });
+    } catch (err) {
+      return sendJson(res, 500, { success: false, error: err.message });
+    }
+  }
+
+  // POST /api/admin/enquiries/delete or DELETE /api/admin/enquiries/:id -> Delete one enquiry (ADMIN ONLY)
+  const enquiryDeleteMatch = method === 'DELETE' ? pathname.match(/^\/api\/admin\/enquiries\/([^/]+)$/) : null;
+  if ((pathname === '/api/admin/enquiries/delete' && (isWriteMethod || method === 'DELETE')) || enquiryDeleteMatch) {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    if (!enquiriesCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
+    try {
+      const body = await parseBody(req);
+      const id = String(body.id || (enquiryDeleteMatch ? decodeURIComponent(enquiryDeleteMatch[1]) : '')).trim();
+      if (!id) return sendJson(res, 400, { success: false, error: 'Missing enquiry id' });
+      let filter;
+      try { filter = { _id: new ObjectId(id) }; } catch (e) { filter = { id }; }
+      const del = await enquiriesCollection.deleteOne(filter);
+      return sendJson(res, 200, { success: true, deleted: del.deletedCount });
+    } catch (err) {
+      return sendJson(res, 500, { success: false, error: err.message });
+    }
+  }
+
+  // POST /api/admin/enquiries/delete-all -> Clear all enquiries from MongoDB Atlas (ADMIN ONLY)
+  if (pathname === '/api/admin/enquiries/delete-all' && req.method === 'POST') {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    if (!enquiriesCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
+    try {
+      const del = await enquiriesCollection.deleteMany({});
+      return sendJson(res, 200, { success: true, deleted: del.deletedCount });
+    } catch (err) {
+      return sendJson(res, 500, { success: false, error: err.message });
+    }
+  }
+
+  // POST /api/newsletter -> Subscribe email into MongoDB Atlas (PUBLIC)
+  if (pathname === '/api/newsletter' && req.method === 'POST') {
+    if (!newsletterCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
+    try {
+      const body = await parseBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return sendJson(res, 400, { success: false, error: 'Please enter a valid email address.' });
+      }
+      const existing = await newsletterCollection.findOne({ email });
+      const now = new Date();
+      if (existing) {
+        await newsletterCollection.updateOne({ _id: existing._id }, { $set: { updatedAt: now } });
+        return sendJson(res, 200, { success: true, alreadySubscribed: true, subscriber: existing });
+      }
+      const doc = { email, createdAt: now, updatedAt: now };
+      const result = await newsletterCollection.insertOne(doc);
+      return sendJson(res, 201, {
+        success: true,
+        alreadySubscribed: false,
+        subscriber: { ...doc, _id: result.insertedId }
+      });
+    } catch (err) {
+      return sendJson(res, 500, { success: false, error: err.message });
+    }
+  }
+
+  // GET /api/admin/newsletter -> List newsletter subscribers from MongoDB Atlas (ADMIN ONLY)
+  if (pathname === '/api/admin/newsletter' && req.method === 'GET') {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    if (!newsletterCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
+    try {
+      const subscribers = await newsletterCollection.find({}).sort({ createdAt: -1 }).limit(500).toArray();
+      return sendJson(res, 200, { success: true, count: subscribers.length, subscribers });
+    } catch (err) {
+      return sendJson(res, 500, { success: false, error: err.message });
+    }
+  }
+
+  // POST /api/admin/newsletter/delete or DELETE /api/admin/newsletter/:id -> Delete subscriber (ADMIN ONLY)
+  const newsletterDeleteMatch = method === 'DELETE' ? pathname.match(/^\/api\/admin\/newsletter\/([^/]+)$/) : null;
+  if ((pathname === '/api/admin/newsletter/delete' && (isWriteMethod || method === 'DELETE')) || newsletterDeleteMatch) {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    if (!newsletterCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
+    try {
+      const body = await parseBody(req);
+      const id = String(body.id || (newsletterDeleteMatch ? decodeURIComponent(newsletterDeleteMatch[1]) : '')).trim();
+      if (!id) return sendJson(res, 400, { success: false, error: 'Missing subscriber id' });
+      let filter;
+      try { filter = { _id: new ObjectId(id) }; } catch (e) { filter = { email: id.toLowerCase() }; }
+      const del = await newsletterCollection.deleteOne(filter);
+      return sendJson(res, 200, { success: true, deleted: del.deletedCount });
+    } catch (err) {
+      return sendJson(res, 500, { success: false, error: err.message });
+    }
+  }
+
+  // POST /api/admin/newsletter/delete-all -> Clear all newsletter subscribers (ADMIN ONLY)
+  if (pathname === '/api/admin/newsletter/delete-all' && req.method === 'POST') {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    if (!newsletterCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
+    try {
+      const del = await newsletterCollection.deleteMany({});
+      return sendJson(res, 200, { success: true, deleted: del.deletedCount });
     } catch (err) {
       return sendJson(res, 500, { success: false, error: err.message });
     }

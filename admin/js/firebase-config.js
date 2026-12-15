@@ -16,5 +16,5 @@ const firebaseConfig = {
 };
 
 firebase.initializeApp(firebaseConfig);
-const db = firebase.firestore();
+const db = typeof firebase.firestore === 'function' ? firebase.firestore() : null;
 const auth = firebase.auth();
