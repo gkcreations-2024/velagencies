@@ -102,11 +102,17 @@ function checkComplianceContent() {
     ['frontend/index.html', 'index.html'],
     ['frontend/css/style.css', 'css/style.css'],
     ['frontend/js/main.js', 'js/main.js'],
+    ['frontend/js/api-client.js', 'js/api-client.js'],
+    ['frontend/js/api-client.js', 'frontend/admin/js/api-client.js'],
     ['frontend/admin/index.html', 'admin/index.html'],
     ['frontend/admin/css/admin.css', 'admin/css/admin.css'],
     ['frontend/admin/js/admin.js', 'admin/js/admin.js'],
+    ['frontend/admin/js/api-client.js', 'admin/js/api-client.js'],
     ['frontend/admin/js/cloudinary-config.js', 'admin/js/cloudinary-config.js']
   ];
+  if (!fs.existsSync(path.join(__dirname, 'api/index.js'))) {
+    errors.push('Missing Vercel serverless API entrypoint: api/index.js');
+  }
   syncPairs.forEach(([src, dst]) => {
     const a = fs.readFileSync(path.join(__dirname, src), 'utf8');
     const b = fs.readFileSync(path.join(__dirname, dst), 'utf8');

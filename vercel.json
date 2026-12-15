@@ -1,8 +1,19 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
   "cleanUrls": true,
+  "functions": {
+    "api/index.js": {
+      "maxDuration": 30,
+      "includeFiles": "{server.js,frontend/index.html,frontend/admin/index.html}"
+    }
+  },
   "rewrites": [
+    { "source": "/api", "destination": "/api/index" },
+    { "source": "/api/(.*)", "destination": "/api/index?__vercel_api_path=$1" },
     { "source": "/admin", "destination": "/admin/index.html" },
+    { "source": "/admin/login", "destination": "/admin/index.html" },
+    { "source": "/admin/login.html", "destination": "/admin/index.html" },
     { "source": "/about", "destination": "/index.html" },
     { "source": "/collections", "destination": "/index.html" },
     { "source": "/catalog", "destination": "/index.html" },
@@ -10,8 +21,11 @@
     { "source": "/licence-information", "destination": "/index.html" },
     { "source": "/refund-cancellation-policy", "destination": "/index.html" },
     { "source": "/safety-information", "destination": "/index.html" },
+    { "source": "/privacy", "destination": "/index.html" },
     { "source": "/privacy-policy", "destination": "/index.html" },
+    { "source": "/terms", "destination": "/index.html" },
     { "source": "/terms-and-conditions", "destination": "/index.html" },
+    { "source": "/shipping", "destination": "/index.html" },
     { "source": "/shipping-delivery-policy", "destination": "/index.html" },
     { "source": "/faq", "destination": "/index.html" },
     { "source": "/product/:code*", "destination": "/index.html" }

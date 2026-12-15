@@ -349,15 +349,16 @@ function renderLicenceAndPoliciesUI() {
   }
   if (licDocEl) {
     if (lic.documentAvailable && lic.documentUrl) {
+      var resolvedDocUrl = resolveStorefrontMediaUrl(lic.documentUrl);
       var isPdf = (lic.documentMimeType || '').indexOf('pdf') !== -1 || (lic.documentName || '').toLowerCase().endsWith('.pdf');
       licDocEl.innerHTML =
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">' +
           '<strong>Verified PESO Licence Document (' + escapeHtmlCat(lic.documentName || 'Licence Document') + ')</strong>' +
-          '<a class="btn-outline-sm" href="' + escapeHtmlCat(lic.documentUrl) + '" target="_blank" rel="noopener">Open Document in New Tab</a>' +
+          '<a class="btn-outline-sm" href="' + escapeHtmlCat(resolvedDocUrl) + '" target="_blank" rel="noopener">Open Document in New Tab</a>' +
         '</div>' +
         (isPdf
-          ? '<iframe src="' + escapeHtmlCat(lic.documentUrl) + '" style="width:100%;height:460px;border:1px solid #e5e7eb;border-radius:6px" title="PESO Licence Document"></iframe>'
-          : '<img src="' + escapeHtmlCat(lic.documentUrl) + '" alt="Verified PESO Licence Document" class="licence-doc-preview">');
+          ? '<iframe src="' + escapeHtmlCat(resolvedDocUrl) + '" style="width:100%;height:460px;border:1px solid #e5e7eb;border-radius:6px" title="PESO Licence Document"></iframe>'
+          : '<img src="' + escapeHtmlCat(resolvedDocUrl) + '" alt="Verified PESO Licence Document" class="licence-doc-preview">');
     } else {
       licDocEl.innerHTML =
         '<p style="margin:0;color:var(--mid);font-size:0.88rem">' +
@@ -435,14 +436,48 @@ function renderLicenceAndPoliciesUI() {
   }
 }
 
+function resolveStorefrontMediaUrl(url) {
+  if (!url || typeof url !== 'string') return url;
+  if (typeof VelApi !== 'undefined' && VelApi && VelApi.buildMediaUrl) {
+    return VelApi.buildMediaUrl(url);
+  }
+  return url;
+}
+
+function storefrontApiFetch(path, options) {
+  if (typeof VelApi !== 'undefined' && VelApi && VelApi.requestRaw) {
+    return VelApi.requestRaw(path, options).then(function (res) {
+      return VelApi.parseResponse(res, path).then(function (data) {
+        return { res: res, data: data };
+      });
+    });
+  }
+  return fetch(path, options)
+    .catch(function (err) {
+      throw new Error('Backend server unreachable: ' + (err.message || 'Network error'));
+    })
+    .then(function (res) {
+      return res.text().then(function (raw) {
+        var ct = res.headers && res.headers.get('content-type')
+          ? String(res.headers.get('content-type')).toLowerCase()
+          : '';
+        var trimmed = String(raw || '').trim().toLowerCase();
+        if (trimmed.indexOf('<!doctype') === 0 || trimmed.indexOf('<html') === 0 || ct.indexOf('text/html') !== -1) {
+          throw new Error('Backend API returned HTML instead of JSON (HTTP ' + res.status + ').');
+        }
+        return { res: res, data: raw ? JSON.parse(raw) : {} };
+      });
+    });
+}
+
 function loadComplianceSettings() {
   renderSharedFooters();
   renderComplianceWidgets();
   renderLicenceAndPoliciesUI();
 
-  return fetch('/api/compliance/public')
-    .then(function (res) { return res.json(); })
-    .then(function (data) {
+  return storefrontApiFetch('/api/compliance/public')
+    .then(function (result) {
+      var data = result.data;
       if (data && data.success) {
         complianceData.loaded = true;
         if (data.licence) complianceData.licence = data.licence;
@@ -508,9 +543,10 @@ var PLACEHOLDER_IMG = 'images/placeholder.jpg';
 
 function cloudinaryThumb(url, width) {
   if (!url || typeof url !== 'string') return PLACEHOLDER_IMG;
-  if (url.indexOf('res.cloudinary.com') === -1 || url.indexOf('/upload/') === -1) return url;
+  var resolved = resolveStorefrontMediaUrl(url);
+  if (resolved.indexOf('res.cloudinary.com') === -1 || resolved.indexOf('/upload/') === -1) return resolved;
   var w = width || 500;
-  return url.replace('/upload/', '/upload/f_auto,q_auto,c_fill,w_' + w + '/');
+  return resolved.replace('/upload/', '/upload/f_auto,q_auto,c_fill,w_' + w + '/');
 }
 
 function escapeHtmlCat(str) {
@@ -566,10 +602,10 @@ var globalStoreOffer = {
 };
 
 function loadGlobalStoreOffer() {
-  fetch('/api/settings/offer')
-    .then(function(res) { return res.json(); })
-    .then(function(data) {
-      if (data.success && data.offer) {
+  storefrontApiFetch('/api/settings/offer')
+    .then(function(result) {
+      var data = result.data;
+      if (data && data.success && data.offer) {
         globalStoreOffer = data.offer;
         var bar = document.getElementById('festiveAnnouncementBar');
         var barText = document.getElementById('festiveAnnouncementText');
@@ -644,9 +680,9 @@ function renderProductCard(p) {
 
 function loadProductsFromFirestore() {
   var grid = document.getElementById('catGrid');
-  return fetch('/api/products')
-    .then(function (res) { return res.json(); })
-    .then(function (data) {
+  return storefrontApiFetch('/api/products')
+    .then(function (result) {
+      var data = result.data;
       if (
         data &&
         data.success &&
@@ -684,7 +720,7 @@ function loadProductsFromFirestore() {
     })
     .catch(function (err) {
       if (grid) {
-        grid.innerHTML = '<div class="cat-empty"><div class="section-title">Could not load verified products</div><p>Please check your connection or try again shortly.</p></div>';
+        grid.innerHTML = '<div class="cat-empty"><div class="section-title">Could not load verified products</div><p>' + escapeHtmlCat(err.message || 'Backend server unreachable. Please try again shortly.') + '</p></div>';
       }
       console.error('Failed to load verified products:', err);
     });
@@ -777,10 +813,10 @@ function renderProductDetailPage(code) {
 
   var prod = (allProducts || []).find(function (p) { return p.code === code || p.firestoreId === code; });
   if (!prod) {
-    fetch('/api/products/' + encodeURIComponent(code))
-      .then(function (r) { return r.json(); })
-      .then(function (data) {
-        if (data && data.success && data.product) {
+    storefrontApiFetch('/api/products/' + encodeURIComponent(code))
+      .then(function (result) {
+        var data = result.data;
+        if (result.res.ok && data && data.success && data.product) {
           var normalized = normalizeStorefrontProduct(data.product);
           allProducts.push(normalized);
           renderProductDetailHtml(normalized, container, crumbEl);
@@ -788,13 +824,13 @@ function renderProductDetailPage(code) {
           container.innerHTML =
             '<div style="grid-column:1/-1;text-align:center;padding:48px 20px">' +
               '<h2 class="section-title" style="font-size:1.8rem;margin-bottom:10px">Product Not Available for Sale</h2>' +
-              '<p style="color:var(--mid);margin-bottom:20px">This product does not exist, has been deactivated, or is pending compliance verification.</p>' +
+              '<p style="color:var(--mid);margin-bottom:20px">' + escapeHtmlCat((data && data.error) || 'This product does not exist, has been deactivated, or is pending compliance verification.') + '</p>' +
               '<button class="btn-primary" onclick="navigate(\'catalog\')">Return to Verified Catalog</button>' +
             '</div>';
         }
       })
-      .catch(function () {
-        container.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:48px">Unable to load product details.</div>';
+      .catch(function (err) {
+        container.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:48px">' + escapeHtmlCat((err && err.message) || 'Unable to load product details.') + '</div>';
       });
     return;
   }
@@ -895,10 +931,10 @@ function renderProductDetailHtml(p, container, crumbEl) {
    DYNAMIC CATEGORIES & TYPES SYNC
 ═══════════════════════════════════════ */
 function loadDynamicCategoriesAndTypes() {
-  fetch('/api/categories')
-    .then(function (res) { return res.json(); })
-    .then(function (data) {
-      if (data.success && Array.isArray(data.categories) && data.categories.length > 0) {
+  storefrontApiFetch('/api/categories')
+    .then(function (result) {
+      var data = result.data;
+      if (data && data.success && Array.isArray(data.categories) && data.categories.length > 0) {
         var matSelect = document.getElementById('materialFilter');
         if (matSelect) {
           var curVal = matSelect.value;
@@ -915,10 +951,10 @@ function loadDynamicCategoriesAndTypes() {
     })
     .catch(function (e) { console.warn('Categories API offline:', e); });
 
-  fetch('/api/types')
-    .then(function (res) { return res.json(); })
-    .then(function (data) {
-      if (data.success && Array.isArray(data.types) && data.types.length > 0) {
+  storefrontApiFetch('/api/types')
+    .then(function (result) {
+      var data = result.data;
+      if (data && data.success && Array.isArray(data.types) && data.types.length > 0) {
         var typSelect = document.getElementById('typeFilter');
         if (typSelect) {
           var curVal = typSelect.value;
@@ -1228,18 +1264,19 @@ function validateCartAgainstBackend() {
     renderCartComplianceAlert();
     return Promise.resolve({ valid: true, rejectedItems: [] });
   }
-  return fetch('/api/products/validate-cart', {
+  return storefrontApiFetch('/api/products/validate-cart', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ items: cart })
   })
-    .then(function (res) { return res.json(); })
-    .then(function (data) {
+    .then(function (result) {
+      var data = result.data;
       lastRejectedCartItems = (data && Array.isArray(data.rejectedItems)) ? data.rejectedItems : [];
       renderCartComplianceAlert();
       return data;
     })
-    .catch(function () {
+    .catch(function (err) {
+      console.warn('Cart validation offline:', err);
       return { valid: true, rejectedItems: [] };
     });
 }
@@ -1431,7 +1468,7 @@ function refreshCheckoutQuote() {
   var locStatusEl = document.getElementById('checkoutLocationStatus');
   var submitBtn = document.getElementById('btnSubmitOrder');
 
-  fetch('/api/checkout/calculate', {
+  storefrontApiFetch('/api/checkout/calculate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -1439,8 +1476,8 @@ function refreshCheckoutQuote() {
       shippingAddress: { state: state, district: district, city: city, pincode: pincode }
     })
   })
-    .then(function (res) { return res.json(); })
-    .then(function (data) {
+    .then(function (result) {
+      var data = result.data;
       lastCheckoutQuote = data;
 
       if (data.rejectedItems && data.rejectedItems.length > 0) {
@@ -1473,6 +1510,10 @@ function refreshCheckoutQuote() {
     })
     .catch(function (err) {
       console.warn('Checkout quote check failed:', err);
+      if (locStatusEl) {
+        locStatusEl.className = 'checkout-location-status blocked';
+        locStatusEl.textContent = '✕ ' + ((err && err.message) || 'Backend server unreachable.');
+      }
     });
 }
 
@@ -1611,22 +1652,22 @@ function handleOrderSubmit(event) {
     paymentMethod: 'direct_order'
   };
 
-  fetch('/api/orders', {
+  storefrontApiFetch('/api/orders', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(orderPayload)
   })
-    .then(function (res) {
-      return res.json().then(function (data) {
-        if (!res.ok) {
-          if (data.rejectedItems && data.rejectedItems.length > 0) {
-            lastRejectedCartItems = data.rejectedItems;
-            renderCartComplianceAlert();
-          }
-          throw new Error(data.error || 'Order validation failed on server.');
+    .then(function (result) {
+      var res = result.res;
+      var data = result.data;
+      if (!res.ok || !data.success) {
+        if (data && data.rejectedItems && data.rejectedItems.length > 0) {
+          lastRejectedCartItems = data.rejectedItems;
+          renderCartComplianceAlert();
         }
-        return data;
-      });
+        throw new Error((data && data.error) || 'Order validation failed on server.');
+      }
+      return data;
     })
     .then(function (data) {
       var orderData = data.order || {};

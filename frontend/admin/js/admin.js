@@ -22,8 +22,64 @@ let currentLicenceData = {
 let currentPoliciesData = null;
 
 /* ═══════════════════════════════════════
-   AUTH & PROTECTED FETCH HELPER
+   AUTH, API RESPONSE HANDLER & PROTECTED FETCH
 ═══════════════════════════════════════ */
+function setBackendStatusBanner(message, type) {
+  const banner = document.getElementById('adminBackendStatusBanner');
+  if (!banner) return;
+  if (!message) {
+    banner.style.display = 'none';
+    banner.textContent = '';
+    return;
+  }
+  banner.className = 'alert-banner ' + (type === 'warn' ? 'warn' : type === 'ok' ? 'ok' : 'err');
+  banner.textContent = message;
+  banner.style.display = 'block';
+}
+
+function resolveMediaUrl(url) {
+  if (!url || typeof url !== 'string') return url;
+  if (typeof VelApi !== 'undefined' && VelApi && VelApi.buildMediaUrl) {
+    return VelApi.buildMediaUrl(url);
+  }
+  return url;
+}
+
+async function safeParseApiJson(res, endpointLabel) {
+  if (typeof VelApi !== 'undefined' && VelApi && VelApi.parseResponse) {
+    return VelApi.parseResponse(res, endpointLabel);
+  }
+  const ct = res && res.headers && res.headers.get('content-type')
+    ? String(res.headers.get('content-type')).toLowerCase()
+    : '';
+  const raw = typeof res.text === 'function' ? await res.text() : '';
+  const trimmed = String(raw || '').trim().toLowerCase();
+  if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html') || ct.includes('text/html')) {
+    throw new Error(
+      `Backend API returned HTML instead of JSON (HTTP ${res.status}) for ${endpointLabel || 'request'}.`
+    );
+  }
+  if (!raw && typeof res.json === 'function') {
+    return res.json();
+  }
+  try {
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) {
+    throw new Error(`Invalid JSON received from ${endpointLabel || 'server'} (HTTP ${res.status}).`);
+  }
+}
+
+async function publicApiFetch(url, options = {}) {
+  if (typeof VelApi !== 'undefined' && VelApi && VelApi.requestRaw) {
+    return VelApi.requestRaw(url, options);
+  }
+  try {
+    return await fetch(url, options);
+  } catch (err) {
+    throw new Error('Backend server unreachable: ' + (err.message || 'Network error'));
+  }
+}
+
 async function adminFetch(url, options = {}) {
   const user = auth.currentUser;
   if (!user) {
@@ -36,13 +92,60 @@ async function adminFetch(url, options = {}) {
   if (options.body && typeof options.body === 'string' && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
-  return fetch(url, Object.assign({}, options, { headers }));
+  if (typeof VelApi !== 'undefined' && VelApi && VelApi.requestRaw) {
+    return VelApi.requestRaw(url, Object.assign({}, options, { headers }));
+  }
+  try {
+    return await fetch(url, Object.assign({}, options, { headers }));
+  } catch (err) {
+    throw new Error('Backend server unreachable: ' + (err.message || 'Network error'));
+  }
+}
+
+async function verifyBackendAdminSession(user) {
+  try {
+    const idToken = await user.getIdToken();
+    const res = await adminFetch('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ idToken })
+    });
+    const data = await safeParseApiJson(res, '/api/admin/login');
+    if (res.status === 401 || res.status === 403 || !res.ok || !data.success) {
+      const err = new Error(data.error || `Admin authorization failed (HTTP ${res.status})`);
+      err.isAuthRejected = res.status === 401 || res.status === 403;
+      throw err;
+    }
+
+    // Check MongoDB health cleanly
+    const healthRes = await publicApiFetch('/api/health');
+    const healthData = await safeParseApiJson(healthRes, '/api/health');
+    if (healthData && healthData.dbConnected === false) {
+      setBackendStatusBanner(
+        'Backend connected, but MongoDB database is disconnected: ' +
+          (healthData.dbError || 'Verify MONGODB_URI environment variable.'),
+        'err'
+      );
+    } else {
+      setBackendStatusBanner('');
+    }
+    return true;
+  } catch (err) {
+    if (err && err.isAuthRejected) {
+      throw err;
+    }
+    setBackendStatusBanner(
+      err.message || 'Backend server unreachable. Compliance updates, orders, and audit trail require the backend API.',
+      'err'
+    );
+    return false;
+  }
 }
 
 function login() {
   const email = document.getElementById('emailInput').value.trim();
   const password = document.getElementById('passwordInput').value;
   const errEl = document.getElementById('loginError');
+  const loginBtn = document.querySelector('#loginScreen button');
   errEl.style.display = 'none';
 
   if (!email || !password) {
@@ -51,18 +154,43 @@ function login() {
     return;
   }
 
-  auth.signInWithEmailAndPassword(email, password).catch((err) => {
-    errEl.textContent = 'Login failed: ' + (err.message || 'Incorrect email or password.');
-    errEl.style.display = 'block';
-  });
+  if (loginBtn) {
+    loginBtn.disabled = true;
+    loginBtn.textContent = 'Signing in...';
+  }
+
+  auth.signInWithEmailAndPassword(email, password)
+    .catch((err) => {
+      errEl.textContent = 'Login failed: ' + (err.message || 'Incorrect email or password.');
+      errEl.style.display = 'block';
+    })
+    .finally(() => {
+      if (loginBtn) {
+        loginBtn.disabled = false;
+        loginBtn.textContent = 'Log In';
+      }
+    });
 }
 
 function logout() {
+  setBackendStatusBanner('');
   auth.signOut();
 }
 
-auth.onAuthStateChanged((user) => {
+auth.onAuthStateChanged(async (user) => {
   if (user) {
+    try {
+      await verifyBackendAdminSession(user);
+    } catch (authErr) {
+      const errEl = document.getElementById('loginError');
+      if (errEl) {
+        errEl.textContent = authErr.message || 'This account is not authorized for admin access.';
+        errEl.style.display = 'block';
+      }
+      await auth.signOut().catch(() => {});
+      return;
+    }
+
     document.getElementById('loginScreen').style.display = 'none';
     document.getElementById('appScreen').style.display = 'block';
     loadOrders();
@@ -269,7 +397,7 @@ async function loadProducts() {
         method: 'POST',
         body: JSON.stringify({ products: fsProducts })
       });
-      const syncData = await syncRes.json().catch(() => ({}));
+      const syncData = await safeParseApiJson(syncRes, '/api/admin/products/sync');
       if (!syncRes.ok || !syncData.success || !Array.isArray(syncData.products)) {
         throw new Error(syncData.error || `Backend sync failed (HTTP ${syncRes.status})`);
       }
@@ -306,7 +434,7 @@ async function loadProducts() {
     if (!syncSuccess) {
       try {
         const fallbackRes = await adminFetch('/api/admin/products');
-        const fallbackData = await fallbackRes.json().catch(() => ({}));
+        const fallbackData = await safeParseApiJson(fallbackRes, '/api/admin/products');
         if (fallbackRes.ok && fallbackData.success && Array.isArray(fallbackData.products) && fallbackData.products.length > 0 && fsProducts.length === 0) {
           products = fallbackData.products.map((mp) =>
             Object.assign({}, mp, { id: mp.firestoreId || mp.code || String(mp._id || '') })
@@ -423,8 +551,9 @@ function calcAdminDiscount() {
 
 function cloudinaryThumb(url, width) {
   if (!url || typeof url !== 'string') return 'https://placehold.co/300x300?text=No+Image';
-  if (url.indexOf('res.cloudinary.com') === -1 || url.indexOf('/upload/') === -1) return url;
-  return url.replace('/upload/', '/upload/f_auto,q_auto,c_fill,w_' + (width || 400) + '/');
+  const resolved = resolveMediaUrl(url);
+  if (resolved.indexOf('res.cloudinary.com') === -1 || resolved.indexOf('/upload/') === -1) return resolved;
+  return resolved.replace('/upload/', '/upload/f_auto,q_auto,c_fill,w_' + (width || 400) + '/');
 }
 
 function escapeHtml(str) {
@@ -567,10 +696,16 @@ async function uploadToCloudinary(file) {
 
   try {
     // Request server-side Cloudinary signature (no secret exposed in browser JS!)
-    const sigRes = await adminFetch('/api/admin/cloudinary-signature', { method: 'POST' });
-    const sigData = await sigRes.json();
+    let sigRes = null;
+    let sigData = {};
+    try {
+      sigRes = await adminFetch('/api/admin/cloudinary-signature', { method: 'POST' });
+      sigData = await safeParseApiJson(sigRes, '/api/admin/cloudinary-signature');
+    } catch (sigErr) {
+      if (sigErr && sigErr.isHtmlResponse) throw sigErr;
+    }
 
-    if (sigRes.ok && sigData.success) {
+    if (sigRes && sigRes.ok && sigData.success) {
       const formData = new FormData();
       formData.append('file', file);
       formData.append('api_key', sigData.apiKey);
@@ -614,7 +749,7 @@ async function uploadToCloudinary(file) {
         dataBase64: dataUrl
       })
     });
-    const mediaData = await mediaRes.json();
+    const mediaData = await safeParseApiJson(mediaRes, '/api/admin/media');
     if (!mediaRes.ok || !mediaData.success) {
       throw new Error(mediaData.error || 'Image upload failed');
     }
@@ -772,7 +907,7 @@ async function saveProduct(e) {
       method: 'POST',
       body: JSON.stringify(backendPayload)
     });
-    const apiData = await apiRes.json().catch(() => ({}));
+    const apiData = await safeParseApiJson(apiRes, '/api/admin/products');
     if (!apiRes.ok || !apiData.success) {
       throw new Error(apiData.error || `Backend compliance persistence failed (HTTP ${apiRes.status})`);
     }
@@ -804,7 +939,7 @@ async function deleteProduct(id) {
       method: 'POST',
       body: JSON.stringify({ id: fsId || id, firestoreId: fsId, code: prod ? prod.code : id })
     });
-    const delData = await delRes.json().catch(() => ({}));
+    const delData = await safeParseApiJson(delRes, '/api/admin/products/delete');
     if (!delRes.ok || !delData.success) {
       throw new Error(delData.error || `Failed to delete product (HTTP ${delRes.status})`);
     }
@@ -837,7 +972,11 @@ async function deleteAllProducts() {
       chunk.forEach((doc) => batch.delete(doc.ref));
       await batch.commit();
     }
-    await adminFetch('/api/admin/products/delete-all', { method: 'POST' });
+    const delAllRes = await adminFetch('/api/admin/products/delete-all', { method: 'POST' });
+    const delAllData = await safeParseApiJson(delAllRes, '/api/admin/products/delete-all');
+    if (!delAllRes.ok || !delAllData.success) {
+      throw new Error(delAllData.error || `Failed to clear backend catalog (HTTP ${delAllRes.status})`);
+    }
     await loadProducts();
     await loadAuditLogs();
     alert('All products have been removed successfully.');
@@ -1134,7 +1273,7 @@ async function quickComplianceAction(codeOrKey, changes, triggerBtn, modalErrEl)
       method: 'POST',
       body: JSON.stringify(reqBody)
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await safeParseApiJson(res, '/api/admin/products/compliance');
     if (!res.ok || !data.success) {
       if (data.code === 'MISSING_COMPLIANCE_FIELDS' && !modalErrEl) {
         openComplianceActionModal(getProductKey(prod), 'approve', data.missingFields);
@@ -1190,9 +1329,9 @@ async function loadAuditLogs() {
   if (!tbody) return;
   try {
     const res = await adminFetch('/api/admin/products/audit');
-    const data = await res.json();
+    const data = await safeParseApiJson(res, '/api/admin/products/audit');
     if (!res.ok || !data.success) {
-      tbody.innerHTML = '<tr><td colspan="6" style="color:#991b1b">Could not load audit trail.</td></tr>';
+      tbody.innerHTML = `<tr><td colspan="6" style="color:#991b1b">${escapeHtml(data.error || 'Could not load audit trail.')}</td></tr>`;
       return;
     }
     auditLogs = data.logs || [];
@@ -1236,7 +1375,7 @@ async function loadAuditLogs() {
 async function loadLicenceAdmin() {
   try {
     const res = await adminFetch('/api/admin/licence');
-    const data = await res.json();
+    const data = await safeParseApiJson(res, '/api/admin/licence');
     if (res.ok && data.success && data.licence) {
       currentLicenceData = data.licence;
       const l = data.licence;
@@ -1271,6 +1410,8 @@ async function loadAdminLicencePreview(mimeType) {
   try {
     const res = await adminFetch('/api/admin/licence/document');
     if (!res.ok) return;
+    const ct = (res.headers && res.headers.get('content-type') ? res.headers.get('content-type') : '').toLowerCase();
+    if (ct.includes('text/html') || ct.includes('application/json')) return;
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const isPdf = (mimeType || '').includes('pdf');
@@ -1297,7 +1438,7 @@ async function saveLicenceSettings(e) {
       method: 'POST',
       body: JSON.stringify(payload)
     });
-    const data = await res.json();
+    const data = await safeParseApiJson(res, '/api/admin/licence');
     if (!res.ok || !data.success) {
       alertEl.className = 'alert-banner err';
       alertEl.textContent = data.error || 'Could not save licence settings.';
@@ -1335,7 +1476,7 @@ async function uploadLicenceDocument() {
         dataBase64: dataUrl
       })
     });
-    const data = await res.json();
+    const data = await safeParseApiJson(res, '/api/admin/licence/document');
     if (!res.ok || !data.success) {
       alertEl.className = 'alert-banner err';
       alertEl.textContent = data.error || 'Document upload failed.';
@@ -1360,7 +1501,7 @@ async function uploadLicenceDocument() {
 async function loadPoliciesAdmin() {
   try {
     const res = await adminFetch('/api/admin/policies');
-    const data = await res.json();
+    const data = await safeParseApiJson(res, '/api/admin/policies');
     if (!res.ok || !data.success || !data.policies) return;
     currentPoliciesData = data.policies;
     const p = data.policies;
@@ -1429,7 +1570,7 @@ async function savePoliciesSettings() {
       method: 'POST',
       body: JSON.stringify(payload)
     });
-    const data = await res.json();
+    const data = await safeParseApiJson(res, '/api/admin/policies');
     if (!res.ok || !data.success) {
       alertEl.className = 'alert-banner err';
       alertEl.textContent = data.error || 'Could not save policies.';
@@ -1456,7 +1597,7 @@ async function savePoliciesSettings() {
 async function loadDeliveryAdmin() {
   try {
     const res = await adminFetch('/api/admin/delivery');
-    const data = await res.json();
+    const data = await safeParseApiJson(res, '/api/admin/delivery');
     if (!res.ok || !data.success) return;
     const d = data.delivery || {};
     const t = data.tax || {};
@@ -1521,7 +1662,7 @@ async function saveDeliverySettings(e) {
       method: 'POST',
       body: JSON.stringify(payload)
     });
-    const data = await res.json();
+    const data = await safeParseApiJson(res, '/api/admin/delivery');
     if (!res.ok || !data.success) {
       alertEl.className = 'alert-banner err';
       alertEl.textContent = data.error || 'Could not save delivery settings.';
@@ -1630,7 +1771,7 @@ let activeModalOrderId = null;
 async function loadOrders() {
   try {
     adminFetch('/api/orders/stats')
-      .then((r) => r.json())
+      .then((r) => safeParseApiJson(r, '/api/orders/stats'))
       .then((data) => {
         if (data.success && data.stats) {
           const s = data.stats;
@@ -1646,8 +1787,8 @@ async function loadOrders() {
       .catch((err) => console.warn('Could not fetch order stats:', err));
 
     const res = await adminFetch('/api/orders?limit=150');
-    const data = await res.json();
-    if (data.success) {
+    const data = await safeParseApiJson(res, '/api/orders');
+    if (res.ok && data.success) {
       orders = data.orders || [];
       renderOrders();
     } else {
@@ -1655,7 +1796,7 @@ async function loadOrders() {
     }
   } catch (err) {
     console.error('Failed to load orders from MongoDB:', err);
-    document.getElementById('ordersList').innerHTML = `<div class="empty">${escapeHtml(err.message || 'Could not connect to MongoDB server.')}</div>`;
+    document.getElementById('ordersList').innerHTML = `<div class="empty">${escapeHtml(err.message || 'Backend server unreachable.')}</div>`;
   }
 }
 
@@ -1940,8 +2081,8 @@ async function updateOrderPaymentStatus(orderId, newPaymentStatus) {
       method: 'POST',
       body: JSON.stringify({ id: orderId, paymentStatus: newPaymentStatus })
     });
-    const data = await res.json();
-    if (data.success) {
+    const data = await safeParseApiJson(res, '/api/orders/update-payment-status');
+    if (res.ok && data.success) {
       const ord = orders.find((o) => (o._id === orderId || o.orderNumber === orderId));
       if (ord) ord.paymentStatus = newPaymentStatus;
       renderOrders();
@@ -1959,8 +2100,8 @@ async function updateOrderStatus(orderId, newStatus) {
       method: 'POST',
       body: JSON.stringify({ id: orderId, status: newStatus })
     });
-    const data = await res.json();
-    if (data.success) {
+    const data = await safeParseApiJson(res, '/api/orders/update-status');
+    if (res.ok && data.success) {
       const ord = orders.find((o) => (o._id === orderId || o.orderNumber === orderId));
       if (ord) {
         ord.status = newStatus;
@@ -1984,8 +2125,8 @@ async function deleteOrder(orderId, orderNum) {
       method: 'POST',
       body: JSON.stringify({ id: orderId })
     });
-    const data = await res.json();
-    if (data.success) {
+    const data = await safeParseApiJson(res, '/api/orders/delete');
+    if (res.ok && data.success) {
       orders = orders.filter((o) => (o._id !== orderId && o.orderNumber !== orderId));
       renderOrders();
       loadOrders();
@@ -2002,8 +2143,8 @@ async function deleteAllOrders() {
   if (!confirm(`Are you sure you want to permanently delete ALL ${orders.length} orders from MongoDB?`)) return;
   try {
     const res = await adminFetch('/api/orders/delete-all', { method: 'POST' });
-    const data = await res.json();
-    if (data.success) {
+    const data = await safeParseApiJson(res, '/api/orders/delete-all');
+    if (res.ok && data.success) {
       alert(`Successfully deleted ${data.deleted} orders.`);
       orders = [];
       renderOrders();
@@ -2047,8 +2188,8 @@ async function ensureInvoiceNumber(order) {
       method: 'POST',
       body: JSON.stringify({ id })
     });
-    const data = await res.json();
-    if (data.success && data.order) {
+    const data = await safeParseApiJson(res, '/api/orders/generate-invoice');
+    if (res.ok && data.success && data.order) {
       order.invoiceNumber = data.order.invoiceNumber;
       order.invoiceDate = data.order.invoiceDate;
       renderOrders();
@@ -2285,9 +2426,9 @@ async function shareInvoiceWhatsApp(orderId) {
 ═══════════════════════════════════════ */
 async function loadCategories() {
   try {
-    const res = await fetch('/api/categories');
-    const data = await res.json();
-    if (data.success && Array.isArray(data.categories)) {
+    const res = await publicApiFetch('/api/categories');
+    const data = await safeParseApiJson(res, '/api/categories');
+    if (res.ok && data.success && Array.isArray(data.categories)) {
       categories = data.categories;
       renderCategories();
       populateCategoryAndTypeSelects();
@@ -2386,8 +2527,8 @@ async function saveCategory(event) {
     const endpoint = id ? '/api/categories/update' : '/api/categories';
     const payload = id ? { id, name, slug, description } : { name, slug, description };
     const res = await adminFetch(endpoint, { method: 'POST', body: JSON.stringify(payload) });
-    const data = await res.json();
-    if (data.success) {
+    const data = await safeParseApiJson(res, endpoint);
+    if (res.ok && data.success) {
       closeCategoryModal();
       await loadCategories();
     } else {
@@ -2406,8 +2547,8 @@ async function deleteCategory(id, name) {
   if (!confirm(`Delete category "${name}"?`)) return;
   try {
     const res = await adminFetch('/api/categories/delete', { method: 'POST', body: JSON.stringify({ id }) });
-    const data = await res.json();
-    if (data.success) await loadCategories();
+    const data = await safeParseApiJson(res, '/api/categories/delete');
+    if (res.ok && data.success) await loadCategories();
     else alert(data.error || 'Failed to delete category');
   } catch (err) {
     alert(err.message);
@@ -2416,9 +2557,9 @@ async function deleteCategory(id, name) {
 
 async function loadTypes() {
   try {
-    const res = await fetch('/api/types');
-    const data = await res.json();
-    if (data.success && Array.isArray(data.types)) {
+    const res = await publicApiFetch('/api/types');
+    const data = await safeParseApiJson(res, '/api/types');
+    if (res.ok && data.success && Array.isArray(data.types)) {
       crackerTypes = data.types;
       renderTypes();
       populateCategoryAndTypeSelects();
@@ -2531,8 +2672,8 @@ async function saveType(event) {
     const endpoint = id ? '/api/types/update' : '/api/types';
     const payload = id ? { id, name, slug, categorySlug, description } : { name, slug, categorySlug, description };
     const res = await adminFetch(endpoint, { method: 'POST', body: JSON.stringify(payload) });
-    const data = await res.json();
-    if (data.success) {
+    const data = await safeParseApiJson(res, endpoint);
+    if (res.ok && data.success) {
       closeTypeModal();
       await loadTypes();
     } else {
@@ -2551,8 +2692,8 @@ async function deleteType(id, name) {
   if (!confirm(`Delete cracker type "${name}"?`)) return;
   try {
     const res = await adminFetch('/api/types/delete', { method: 'POST', body: JSON.stringify({ id }) });
-    const data = await res.json();
-    if (data.success) await loadTypes();
+    const data = await safeParseApiJson(res, '/api/types/delete');
+    if (res.ok && data.success) await loadTypes();
     else alert(data.error || 'Failed to delete cracker type');
   } catch (err) {
     alert(err.message);
@@ -2607,9 +2748,9 @@ let currentOfferData = {
 
 async function loadOfferSettings() {
   try {
-    const res = await fetch('/api/settings/offer');
-    const data = await res.json();
-    if (data.success && data.offer) {
+    const res = await publicApiFetch('/api/settings/offer');
+    const data = await safeParseApiJson(res, '/api/settings/offer');
+    if (res.ok && data.success && data.offer) {
       currentOfferData = data.offer;
       if (document.getElementById('offerEnabled')) document.getElementById('offerEnabled').checked = Boolean(data.offer.enabled);
       if (document.getElementById('offerPercentInput')) document.getElementById('offerPercentInput').value = data.offer.percentage !== undefined ? data.offer.percentage : 80;
@@ -2672,8 +2813,8 @@ async function saveOfferSettings() {
       method: 'POST',
       body: JSON.stringify({ enabled, percentage, banner })
     });
-    const data = await res.json();
-    if (data.success) {
+    const data = await safeParseApiJson(res, '/api/settings/offer');
+    if (res.ok && data.success) {
       currentOfferData = data.offer || { enabled, percentage, banner };
       if (alertEl) {
         alertEl.style.display = 'block';

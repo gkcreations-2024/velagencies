@@ -35,7 +35,7 @@ const { MongoClient, ObjectId } = require('mongodb');
 const PORT = process.env.PORT || 3456;
 const ROOT = path.join(__dirname, 'frontend');
 const MONGO_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017';
-const DB_NAME = 'firecrackers_ecommerce';
+const DB_NAME = process.env.MONGODB_DB || 'firecrackers_ecommerce';
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'thangamalarjewellerss';
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
   .split(',')
@@ -52,6 +52,9 @@ let productsCollection = null;
 let productAuditCollection = null;
 let complianceDocsCollection = null;
 let mediaCollection = null;
+let mongoConnectPromise = null;
+let mongoSeedDone = false;
+let mongoLastError = '';
 
 // Cache Google's Firebase public certificates for JWT verification
 let firebaseCertCache = { certs: null, expiresAt: 0 };
@@ -218,83 +221,123 @@ const DEFAULT_TAX_CONFIG = {
 // DATABASE INITIALIZATION
 // ═══════════════════════════════════════════
 async function initMongo() {
-  try {
-    mongoClient = new MongoClient(MONGO_URI);
-    await mongoClient.connect();
-    db = mongoClient.db(DB_NAME);
-    ordersCollection = db.collection('orders');
-    categoriesCollection = db.collection('categories');
-    typesCollection = db.collection('cracker_types');
-    settingsCollection = db.collection('settings');
-    productsCollection = db.collection('compliance_products');
-    productAuditCollection = db.collection('product_audit_logs');
-    complianceDocsCollection = db.collection('compliance_documents');
-    mediaCollection = db.collection('media_uploads');
-    console.log(`Connected to MongoDB: ${DB_NAME}`);
+  if (db && productsCollection) return true;
+  if (mongoConnectPromise) return mongoConnectPromise;
 
-    const catCount = await categoriesCollection.countDocuments();
-    if (catCount === 0) {
-      await categoriesCollection.insertMany(DEFAULT_CATEGORIES.map((c) => ({ ...c, createdAt: new Date() })));
-      console.log('Seeded default cracker categories into MongoDB');
-    }
+  mongoConnectPromise = (async () => {
+    try {
+      if (!mongoClient) {
+        mongoClient = new MongoClient(MONGO_URI, {
+          serverSelectionTimeoutMS: 8000,
+          connectTimeoutMS: 8000,
+          maxPoolSize: 10
+        });
+      }
+      await mongoClient.connect();
+      db = mongoClient.db(DB_NAME);
+      ordersCollection = db.collection('orders');
+      categoriesCollection = db.collection('categories');
+      typesCollection = db.collection('cracker_types');
+      settingsCollection = db.collection('settings');
+      productsCollection = db.collection('compliance_products');
+      productAuditCollection = db.collection('product_audit_logs');
+      complianceDocsCollection = db.collection('compliance_documents');
+      mediaCollection = db.collection('media_uploads');
+      mongoLastError = '';
+      console.log(`Connected to MongoDB: ${DB_NAME}`);
 
-    const typeCount = await typesCollection.countDocuments();
-    if (typeCount === 0) {
-      await typesCollection.insertMany(DEFAULT_TYPES.map((t) => ({ ...t, createdAt: new Date() })));
-      console.log('Seeded default cracker types into MongoDB');
+      if (!mongoSeedDone) {
+        await seedInitialCollections();
+        mongoSeedDone = true;
+      }
+      return true;
+    } catch (err) {
+      mongoLastError = err.message || 'MongoDB connection error';
+      console.error('MongoDB connection error:', mongoLastError);
+      db = null;
+      ordersCollection = null;
+      categoriesCollection = null;
+      typesCollection = null;
+      settingsCollection = null;
+      productsCollection = null;
+      productAuditCollection = null;
+      complianceDocsCollection = null;
+      mediaCollection = null;
+      mongoClient = null;
+      mongoConnectPromise = null;
+      return false;
     }
+  })();
 
-    const offerDoc = await settingsCollection.findOne({ key: 'global_offer' });
-    if (!offerDoc) {
-      await settingsCollection.insertOne({
-        key: 'global_offer',
-        enabled: true,
-        percentage: 80,
-        title: 'Diwali Mega Bumper Offer',
-        banner: '💥 Diwali Mega Bumper Sale: Flat 80% OFF on all crackers! Direct Sivakasi Factory Prices.',
-        createdAt: new Date(),
-        updatedAt: new Date()
-      });
-      console.log('Seeded default global offer settings (80% OFF) into MongoDB');
-    }
+  return mongoConnectPromise;
+}
 
-    if (!(await settingsCollection.findOne({ key: 'peso_licence' }))) {
-      await settingsCollection.insertOne({
-        ...DEFAULT_LICENCE_DATA,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      });
-      console.log('Seeded submitted PESO licence reference into MongoDB (pending verification)');
-    }
+async function ensureMongo() {
+  if (db && productsCollection) return true;
+  return initMongo();
+}
 
-    if (!(await settingsCollection.findOne({ key: 'policies' }))) {
-      await settingsCollection.insertOne({
-        ...DEFAULT_POLICIES_DATA,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      });
-      console.log('Seeded compliance policies into MongoDB');
-    }
+async function seedInitialCollections() {
+  const catCount = await categoriesCollection.countDocuments();
+  if (catCount === 0) {
+    await categoriesCollection.insertMany(DEFAULT_CATEGORIES.map((c) => ({ ...c, createdAt: new Date() })));
+    console.log('Seeded default cracker categories into MongoDB');
+  }
 
-    if (!(await settingsCollection.findOne({ key: 'delivery_config' }))) {
-      await settingsCollection.insertOne({
-        ...DEFAULT_DELIVERY_CONFIG,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      });
-      console.log('Seeded delivery location configuration into MongoDB');
-    }
+  const typeCount = await typesCollection.countDocuments();
+  if (typeCount === 0) {
+    await typesCollection.insertMany(DEFAULT_TYPES.map((t) => ({ ...t, createdAt: new Date() })));
+    console.log('Seeded default cracker types into MongoDB');
+  }
 
-    if (!(await settingsCollection.findOne({ key: 'tax_config' }))) {
-      await settingsCollection.insertOne({
-        ...DEFAULT_TAX_CONFIG,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      });
-      console.log('Seeded tax configuration into MongoDB');
-    }
-  } catch (err) {
-    console.error('MongoDB connection error:', err.message);
+  const offerDoc = await settingsCollection.findOne({ key: 'global_offer' });
+  if (!offerDoc) {
+    await settingsCollection.insertOne({
+      key: 'global_offer',
+      enabled: true,
+      percentage: 80,
+      title: 'Diwali Mega Bumper Offer',
+      banner: '💥 Diwali Mega Bumper Sale: Flat 80% OFF on all crackers! Direct Sivakasi Factory Prices.',
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+    console.log('Seeded default global offer settings (80% OFF) into MongoDB');
+  }
+
+  if (!(await settingsCollection.findOne({ key: 'peso_licence' }))) {
+    await settingsCollection.insertOne({
+      ...DEFAULT_LICENCE_DATA,
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+    console.log('Seeded submitted PESO licence reference into MongoDB (pending verification)');
+  }
+
+  if (!(await settingsCollection.findOne({ key: 'policies' }))) {
+    await settingsCollection.insertOne({
+      ...DEFAULT_POLICIES_DATA,
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+    console.log('Seeded compliance policies into MongoDB');
+  }
+
+  if (!(await settingsCollection.findOne({ key: 'delivery_config' }))) {
+    await settingsCollection.insertOne({
+      ...DEFAULT_DELIVERY_CONFIG,
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+    console.log('Seeded delivery location configuration into MongoDB');
+  }
+
+  if (!(await settingsCollection.findOne({ key: 'tax_config' }))) {
+    await settingsCollection.insertOne({
+      ...DEFAULT_TAX_CONFIG,
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+    console.log('Seeded tax configuration into MongoDB');
   }
 }
 
@@ -330,6 +373,22 @@ function sendJson(res, statusCode, data) {
 }
 
 function parseBody(req, maxBytes = 6 * 1024 * 1024) {
+  if (req && req.body !== undefined) {
+    if (Buffer.isBuffer(req.body)) {
+      const str = req.body.toString('utf8');
+      return str ? Promise.resolve(JSON.parse(str)) : Promise.resolve({});
+    }
+    if (typeof req.body === 'string') {
+      try {
+        return Promise.resolve(req.body ? JSON.parse(req.body) : {});
+      } catch (e) {
+        return Promise.reject(new Error('Invalid JSON'));
+      }
+    }
+    if (typeof req.body === 'object' && req.body !== null) {
+      return Promise.resolve(req.body);
+    }
+  }
   return new Promise((resolve, reject) => {
     let body = '';
     let aborted = false;
@@ -463,6 +522,84 @@ async function verifyFirebaseIdToken(idToken) {
   };
 }
 
+function safeConstantEqual(a, b) {
+  const hA = crypto.createHash('sha256').update(String(a || '')).digest();
+  const hB = crypto.createHash('sha256').update(String(b || '')).digest();
+  return crypto.timingSafeEqual(hA, hB);
+}
+
+function createHmacAdminToken(adminIdentity) {
+  const secret = process.env.ADMIN_TOKEN_SECRET;
+  if (!secret) {
+    throw new Error('ADMIN_TOKEN_SECRET is not configured');
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const headerB64 = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payloadB64 = Buffer.from(
+    JSON.stringify({
+      sub: adminIdentity.uid,
+      email: adminIdentity.email,
+      name: adminIdentity.name,
+      role: 'admin',
+      iat: nowSec,
+      exp: nowSec + 12 * 3600
+    })
+  ).toString('base64url');
+  const sigB64 = crypto.createHmac('sha256', secret).update(`${headerB64}.${payloadB64}`).digest('base64url');
+  return `${headerB64}.${payloadB64}.${sigB64}`;
+}
+
+function verifyHmacAdminToken(token) {
+  const secret = process.env.ADMIN_TOKEN_SECRET;
+  if (!secret || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(base64UrlDecode(headerB64).toString('utf8'));
+    payload = JSON.parse(base64UrlDecode(payloadB64).toString('utf8'));
+  } catch (e) {
+    return null;
+  }
+  if (header.alg !== 'HS256') return null;
+  const expectedSig = crypto.createHmac('sha256', secret).update(`${headerB64}.${payloadB64}`).digest('base64url');
+  if (!safeConstantEqual(sigB64, expectedSig)) {
+    throw new Error('Invalid session token signature');
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload.exp || payload.exp <= nowSec) {
+    throw new Error('Session token expired');
+  }
+  return {
+    uid: payload.sub || 'admin',
+    email: payload.email || '',
+    name: payload.name || payload.email || 'Admin'
+  };
+}
+
+async function verifyAdminToken(token) {
+  if (!token || typeof token !== 'string') {
+    throw new Error('Missing bearer token');
+  }
+  const parts = token.split('.');
+  if (parts.length === 3) {
+    try {
+      const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8'));
+      if (header && header.alg === 'HS256' && process.env.ADMIN_TOKEN_SECRET) {
+        const verifiedHmac = verifyHmacAdminToken(token);
+        if (verifiedHmac) return verifiedHmac;
+      }
+    } catch (err) {
+      if (err.message && (err.message.includes('expired') || err.message.includes('signature'))) {
+        throw err;
+      }
+    }
+  }
+  return verifyFirebaseIdToken(token);
+}
+
 async function requireAdmin(req, res) {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
@@ -471,7 +608,7 @@ async function requireAdmin(req, res) {
   }
   const token = authHeader.slice(7).trim();
   try {
-    return await verifyFirebaseIdToken(token);
+    return await verifyAdminToken(token);
   } catch (err) {
     sendJson(res, err.statusCode || 401, { success: false, error: 'Unauthorized: ' + err.message });
     return null;
@@ -976,18 +1113,166 @@ async function calculateVerifiedCheckout(rawItems, shippingAddress = {}) {
 // ═══════════════════════════════════════════
 // HTTP REQUEST ROUTER
 // ═══════════════════════════════════════════
-const server = http.createServer(async (req, res) => {
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
-    });
-    return res.end();
-  }
+async function requestHandler(req, res) {
+  let pathname = '/';
+  try {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+      });
+      return res.end();
+    }
 
-  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const pathname = urlObj.pathname;
+    const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    pathname = urlObj.pathname;
+    if (pathname.startsWith('/api/') && pathname.length > 5) {
+      pathname = pathname.replace(/\/+$/, '');
+    }
+
+    const method = String(req.method || 'GET').toUpperCase();
+    const isWriteMethod = method === 'POST' || method === 'PUT' || method === 'PATCH';
+
+    // Ensure MongoDB connects reliably on Vercel serverless cold starts before API handlers run
+    if (pathname.startsWith('/api/')) {
+      await ensureMongo();
+    }
+
+    // GET /api/health -> Server & MongoDB readiness check
+    if (pathname === '/api/health' && method === 'GET') {
+      return sendJson(res, 200, {
+        success: true,
+        status: db ? 'ok' : 'degraded',
+        service: 'vel-agencies-api',
+        dbConnected: Boolean(db),
+        dbName: DB_NAME,
+        dbError: db ? null : (mongoLastError || 'MongoDB not connected'),
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    // ═══════════════════════════════════════════
+    // ADMIN AUTHENTICATION & SESSION VERIFICATION APIs
+    // ═══════════════════════════════════════════
+
+    // POST /api/admin/login -> Verify Firebase ID Token OR env-configured admin credentials
+    if (pathname === '/api/admin/login' && isWriteMethod) {
+      try {
+        const body = await parseBody(req);
+        const authHeader = req.headers.authorization || '';
+        const suppliedToken = String(
+          body.idToken ||
+            body.token ||
+            (authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '')
+        ).trim();
+
+        if (suppliedToken) {
+          const adminIdentity = await verifyAdminToken(suppliedToken);
+          return sendJson(res, 200, {
+            success: true,
+            token: suppliedToken,
+            tokenType: 'bearer',
+            admin: adminIdentity
+          });
+        }
+
+        const loginUser = String(body.email || body.username || '').trim();
+        const loginPass = String(body.password || '');
+        if (!loginUser || !loginPass) {
+          return sendJson(res, 400, {
+            success: false,
+            error: 'Email/username and password (or Firebase idToken) are required.'
+          });
+        }
+
+        // 1) Optional env-configured admin login (never hardcoded credentials)
+        const envAdminPass = process.env.ADMIN_PASS || '';
+        const envAdminUser = process.env.ADMIN_USER || process.env.ADMIN_EMAIL || '';
+        const envTokenSecret = process.env.ADMIN_TOKEN_SECRET || '';
+        if (envAdminPass && envTokenSecret && envAdminUser) {
+          const userMatched = safeConstantEqual(loginUser.toLowerCase(), envAdminUser.toLowerCase());
+          const passMatched = safeConstantEqual(loginPass, envAdminPass);
+          if (userMatched && passMatched) {
+            const adminIdentity = {
+              uid: 'env-admin',
+              email: envAdminUser,
+              name: 'Vel Agencies Admin'
+            };
+            const token = createHmacAdminToken(adminIdentity);
+            return sendJson(res, 200, {
+              success: true,
+              token,
+              tokenType: 'session',
+              admin: adminIdentity
+            });
+          }
+          return sendJson(res, 401, { success: false, error: 'Invalid admin username or password.' });
+        }
+
+        // 2) Optional Firebase Identity Toolkit exchange if FIREBASE_WEB_API_KEY env var is set
+        const fbWebKey = process.env.FIREBASE_WEB_API_KEY || '';
+        if (fbWebKey) {
+          const fbPayload = JSON.stringify({
+            email: loginUser,
+            password: loginPass,
+            returnSecureToken: true
+          });
+          const fbResp = await httpsRequestJson(
+            `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(fbWebKey)}`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(fbPayload)
+              }
+            },
+            fbPayload
+          );
+          if (fbResp.status !== 200 || !fbResp.data || !fbResp.data.idToken) {
+            const errMsg =
+              (fbResp.data && fbResp.data.error && fbResp.data.error.message) ||
+              'Invalid email or password.';
+            return sendJson(res, 401, { success: false, error: errMsg });
+          }
+          const adminIdentity = await verifyFirebaseIdToken(fbResp.data.idToken);
+          return sendJson(res, 200, {
+            success: true,
+            idToken: fbResp.data.idToken,
+            token: fbResp.data.idToken,
+            tokenType: 'firebase',
+            admin: adminIdentity
+          });
+        }
+
+        return sendJson(res, 400, {
+          success: false,
+          error: 'Sign in with Firebase Authentication to obtain a Bearer idToken, or configure server login credentials in environment variables.'
+        });
+      } catch (err) {
+        return sendJson(res, err.statusCode || 401, {
+          success: false,
+          error: err.message || 'Authentication failed'
+        });
+      }
+    }
+
+    // GET /api/admin/me and GET /api/admin/verify -> Confirm valid admin session
+    if ((pathname === '/api/admin/me' || pathname === '/api/admin/verify') && method === 'GET') {
+      const admin = await requireAdmin(req, res);
+      if (!admin) return;
+      return sendJson(res, 200, {
+        success: true,
+        authenticated: true,
+        admin,
+        dbConnected: Boolean(db)
+      });
+    }
+
+    // POST /api/admin/logout -> Stateless logout acknowledgement
+    if (pathname === '/api/admin/logout' && isWriteMethod) {
+      return sendJson(res, 200, { success: true, message: 'Signed out' });
+    }
 
   // ═══════════════════════════════════════════
   // PUBLIC COMPLIANCE, LICENCE, PRODUCTS & CHECKOUT APIs
@@ -1085,7 +1370,8 @@ const server = http.createServer(async (req, res) => {
         'Content-Type': fileDoc.mimeType || 'application/octet-stream',
         'Content-Disposition': `inline; filename="${(fileDoc.filename || 'peso-licence').replace(/"/g, '')}"`,
         'Content-Length': buf.length,
-        'Cache-Control': 'no-store'
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*'
       });
       return res.end(buf);
     } catch (err) {
@@ -1193,7 +1479,8 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {
         'Content-Type': doc.mimeType || 'image/jpeg',
         'Content-Length': buf.length,
-        'Cache-Control': 'public, max-age=86400'
+        'Cache-Control': 'public, max-age=86400',
+        'Access-Control-Allow-Origin': '*'
       });
       return res.end(buf);
     } catch (err) {
@@ -1453,14 +1740,16 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // POST /api/orders/update-status -> ADMIN ONLY
-  if (pathname === '/api/orders/update-status' && req.method === 'POST') {
+  // POST/PUT/PATCH /api/orders/update-status or /api/orders/:id/status -> ADMIN ONLY
+  const orderStatusMatch = pathname.match(/^\/api\/orders\/([^/]+)\/status$/);
+  if ((pathname === '/api/orders/update-status' || orderStatusMatch) && isWriteMethod) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!ordersCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
     try {
       const body = await parseBody(req);
-      const { id, status } = body;
+      const id = body.id || (orderStatusMatch ? decodeURIComponent(orderStatusMatch[1]) : '');
+      const status = body.status;
       if (!id || !status) return sendJson(res, 400, { success: false, error: 'Missing id or status' });
 
       let filter;
@@ -1494,14 +1783,16 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // POST /api/orders/update-payment-status -> ADMIN ONLY
-  if (pathname === '/api/orders/update-payment-status' && req.method === 'POST') {
+  // POST/PUT/PATCH /api/orders/update-payment-status or /api/orders/:id/payment-status -> ADMIN ONLY
+  const orderPaymentMatch = pathname.match(/^\/api\/orders\/([^/]+)\/payment-status$/);
+  if ((pathname === '/api/orders/update-payment-status' || orderPaymentMatch) && isWriteMethod) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!ordersCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
     try {
       const body = await parseBody(req);
-      const { id, paymentStatus } = body;
+      const id = body.id || (orderPaymentMatch ? decodeURIComponent(orderPaymentMatch[1]) : '');
+      const paymentStatus = body.paymentStatus;
       if (!id || !paymentStatus) return sendJson(res, 400, { success: false, error: 'Missing id or paymentStatus' });
 
       let filter;
@@ -1543,16 +1834,18 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // POST /api/orders/delete -> ADMIN ONLY
-  if (pathname === '/api/orders/delete' && req.method === 'POST') {
+  // POST /api/orders/delete or DELETE /api/orders/:id -> ADMIN ONLY
+  const orderDeleteMatch = method === 'DELETE' ? pathname.match(/^\/api\/orders\/([^/]+)$/) : null;
+  if ((pathname === '/api/orders/delete' && (isWriteMethod || method === 'DELETE')) || orderDeleteMatch) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!ordersCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
     try {
       const body = await parseBody(req);
-      if (!body.id) return sendJson(res, 400, { success: false, error: 'Missing id' });
+      const id = body.id || (orderDeleteMatch ? decodeURIComponent(orderDeleteMatch[1]) : '');
+      if (!id) return sendJson(res, 400, { success: false, error: 'Missing id' });
       let filter;
-      try { filter = { _id: new ObjectId(body.id) }; } catch (e) { filter = { orderNumber: body.id }; }
+      try { filter = { _id: new ObjectId(id) }; } catch (e) { filter = { orderNumber: id }; }
       const deleteResult = await ordersCollection.deleteOne(filter);
       return sendJson(res, 200, { success: true, deleted: deleteResult.deletedCount });
     } catch (err) {
@@ -1615,8 +1908,8 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // POST /api/admin/licence -> ADMIN ONLY
-  if (pathname === '/api/admin/licence' && req.method === 'POST') {
+  // POST/PUT/PATCH /api/admin/licence -> ADMIN ONLY
+  if (pathname === '/api/admin/licence' && isWriteMethod) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!settingsCollection) return sendJson(res, 503, { success: false, error: 'Database not connected' });
@@ -1729,7 +2022,8 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {
         'Content-Type': fileDoc.mimeType || 'application/octet-stream',
         'Content-Disposition': `inline; filename="${(fileDoc.filename || 'peso-licence').replace(/"/g, '')}"`,
-        'Content-Length': buf.length
+        'Content-Length': buf.length,
+        'Access-Control-Allow-Origin': '*'
       });
       return res.end(buf);
     } catch (err) {
@@ -1749,8 +2043,8 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // POST /api/admin/policies -> Update policy texts & bump version (ADMIN ONLY)
-  if (pathname === '/api/admin/policies' && req.method === 'POST') {
+  // POST/PUT/PATCH /api/admin/policies -> Update policy texts & bump version (ADMIN ONLY)
+  if (pathname === '/api/admin/policies' && isWriteMethod) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!settingsCollection) return sendJson(res, 503, { success: false, error: 'Database not connected' });
@@ -1807,8 +2101,8 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // POST /api/admin/delivery -> Update delivery rules, shipping charges & tax config (ADMIN ONLY)
-  if (pathname === '/api/admin/delivery' && req.method === 'POST') {
+  // POST/PUT/PATCH /api/admin/delivery -> Update delivery rules, shipping charges & tax config (ADMIN ONLY)
+  if (pathname === '/api/admin/delivery' && isWriteMethod) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!settingsCollection) return sendJson(res, 503, { success: false, error: 'Database not connected' });
@@ -1895,8 +2189,14 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // POST /api/admin/products -> Create/update product in MongoDB with compliance validation & audit log
-  if (pathname === '/api/admin/products' && req.method === 'POST') {
+  // POST/PUT/PATCH /api/admin/products (or /api/admin/products/:code) -> Create/update product in MongoDB with compliance validation & audit log
+  const adminProdCodeMatch = pathname.match(/^\/api\/admin\/products\/([^/]+)$/);
+  const reservedAdminProdSubs = new Set(['sync', 'compliance', 'delete', 'delete-all', 'audit']);
+  const adminProdParamCode =
+    adminProdCodeMatch && !reservedAdminProdSubs.has(adminProdCodeMatch[1])
+      ? decodeURIComponent(adminProdCodeMatch[1])
+      : '';
+  if ((pathname === '/api/admin/products' || adminProdParamCode) && isWriteMethod) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!productsCollection || !productAuditCollection) {
@@ -1904,7 +2204,7 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       const body = await parseBody(req);
-      const code = String(body.code || body.sku || body.firestoreId || body.id || '').trim();
+      const code = String(body.code || adminProdParamCode || body.sku || body.firestoreId || body.id || '').trim();
       if (!code) return sendJson(res, 400, { success: false, error: 'Product code is required' });
 
       const existing = await findAdminProductRecord(code, body);
@@ -1995,8 +2295,8 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // POST /api/admin/products/sync -> Sync Firestore products into MongoDB without auto-approving legacy items
-  if (pathname === '/api/admin/products/sync' && req.method === 'POST') {
+  // POST/PUT/PATCH /api/admin/products/sync -> Sync Firestore products into MongoDB without auto-approving legacy items
+  if (pathname === '/api/admin/products/sync' && isWriteMethod) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!productsCollection) return sendJson(res, 503, { success: false, error: 'Database not connected' });
@@ -2069,8 +2369,11 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // POST /api/admin/products/compliance -> Approve / reject / unverify / activate / deactivate product + audit log
-  if (pathname === '/api/admin/products/compliance' && req.method === 'POST') {
+  // POST/PUT/PATCH /api/admin/products/compliance (and /:code/(compliance|verify|approve|reject|activate|deactivate))
+  const complianceActionMatch = pathname.match(
+    /^\/api\/admin\/products\/([^/]+)\/(compliance|verify|approve|reject|activate|deactivate)$/
+  );
+  if ((pathname === '/api/admin/products/compliance' || complianceActionMatch) && isWriteMethod) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!productsCollection || !productAuditCollection) {
@@ -2078,7 +2381,24 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       const body = await parseBody(req);
-      const identifier = String(body.code || body.sku || body.firestoreId || body.id || '').trim();
+      const routeCode = complianceActionMatch ? decodeURIComponent(complianceActionMatch[1]) : '';
+      const routeAction = complianceActionMatch ? complianceActionMatch[2] : '';
+      if (routeAction === 'verify' || routeAction === 'approve') {
+        body.isApprovedForSale = true;
+        body.approvalStatus = 'verified';
+        if (body.isActive === undefined) body.isActive = true;
+      } else if (routeAction === 'reject') {
+        body.action = 'reject';
+        body.approvalStatus = 'rejected';
+        body.rejected = true;
+        body.isApprovedForSale = false;
+        if (body.isActive === undefined) body.isActive = false;
+      } else if (routeAction === 'deactivate') {
+        body.isActive = false;
+      } else if (routeAction === 'activate') {
+        body.isActive = true;
+      }
+      const identifier = String(body.code || routeCode || body.sku || body.firestoreId || body.id || '').trim();
       if (!identifier) {
         return sendJson(res, 400, { success: false, error: 'Product code or ID is required' });
       }
@@ -2241,8 +2561,13 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // POST /api/admin/products/delete -> Delete product + log audit (ADMIN ONLY)
-  if (pathname === '/api/admin/products/delete' && req.method === 'POST') {
+  // POST /api/admin/products/delete or DELETE /api/admin/products/:code -> Delete product + log audit (ADMIN ONLY)
+  const prodDeleteParamCode =
+    method === 'DELETE' && adminProdParamCode ? adminProdParamCode : '';
+  if (
+    (pathname === '/api/admin/products/delete' && (isWriteMethod || method === 'DELETE')) ||
+    (method === 'DELETE' && (pathname === '/api/admin/products' || prodDeleteParamCode))
+  ) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!productsCollection || !productAuditCollection) {
@@ -2250,7 +2575,7 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       const body = await parseBody(req);
-      const identifier = String(body.code || body.id || body.firestoreId || '').trim();
+      const identifier = String(body.code || prodDeleteParamCode || body.id || body.firestoreId || '').trim();
       const existing = await findAdminProductRecord(identifier, body);
       if (existing) {
         await productsCollection.deleteOne({ _id: existing._id });
@@ -2415,13 +2740,20 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  if (pathname === '/api/categories/update' && req.method === 'POST') {
+  const catParamMatch = pathname.match(/^\/api\/categories\/([^/]+)$/);
+  const catParamId =
+    catParamMatch && catParamMatch[1] !== 'update' && catParamMatch[1] !== 'delete'
+      ? decodeURIComponent(catParamMatch[1])
+      : '';
+
+  if ((pathname === '/api/categories/update' || catParamId) && isWriteMethod) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!categoriesCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
     try {
       const body = await parseBody(req);
-      const { id, name, slug, description } = body;
+      const id = body.id || catParamId;
+      const { name, slug, description } = body;
       if (!id || !name) return sendJson(res, 400, { success: false, error: 'Category ID and name are required' });
       let filter;
       try { filter = { _id: new ObjectId(id) }; } catch (e) { filter = { slug: id }; }
@@ -2445,13 +2777,17 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  if (pathname === '/api/categories/delete' && req.method === 'POST') {
+  if (
+    (pathname === '/api/categories/delete' && (isWriteMethod || method === 'DELETE')) ||
+    (method === 'DELETE' && (pathname === '/api/categories' || catParamId))
+  ) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!categoriesCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
     try {
       const body = await parseBody(req);
-      const { id, slug } = body;
+      const id = body.id || catParamId;
+      const slug = body.slug;
       let filter;
       if (id) {
         try { filter = { _id: new ObjectId(id) }; } catch (e) { filter = { slug: id }; }
@@ -2509,13 +2845,20 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  if (pathname === '/api/types/update' && req.method === 'POST') {
+  const typeParamMatch = pathname.match(/^\/api\/types\/([^/]+)$/);
+  const typeParamId =
+    typeParamMatch && typeParamMatch[1] !== 'update' && typeParamMatch[1] !== 'delete'
+      ? decodeURIComponent(typeParamMatch[1])
+      : '';
+
+  if ((pathname === '/api/types/update' || typeParamId) && isWriteMethod) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!typesCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
     try {
       const body = await parseBody(req);
-      const { id, name, slug, categorySlug, description } = body;
+      const id = body.id || typeParamId;
+      const { name, slug, categorySlug, description } = body;
       if (!id || !name) return sendJson(res, 400, { success: false, error: 'Type ID and name are required' });
       let filter;
       try { filter = { _id: new ObjectId(id) }; } catch (e) { filter = { slug: id }; }
@@ -2545,13 +2888,17 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  if (pathname === '/api/types/delete' && req.method === 'POST') {
+  if (
+    (pathname === '/api/types/delete' && (isWriteMethod || method === 'DELETE')) ||
+    (method === 'DELETE' && (pathname === '/api/types' || typeParamId))
+  ) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!typesCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
     try {
       const body = await parseBody(req);
-      const { id, slug } = body;
+      const id = body.id || typeParamId;
+      const slug = body.slug;
       let filter;
       if (id) {
         try { filter = { _id: new ObjectId(id) }; } catch (e) { filter = { slug: id }; }
@@ -2600,7 +2947,7 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  if (pathname === '/api/settings/offer' && req.method === 'POST') {
+  if (pathname === '/api/settings/offer' && isWriteMethod) {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
     if (!settingsCollection) return sendJson(res, 503, { success: false, error: 'MongoDB database not connected' });
@@ -2633,7 +2980,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Unknown API route -> 404 JSON
-  if (pathname.startsWith('/api/')) {
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
     return sendJson(res, 404, { success: false, error: 'API endpoint not found: ' + pathname });
   }
 
@@ -2645,6 +2992,10 @@ const server = http.createServer(async (req, res) => {
     reqPath = reqPath.substring('/frontend'.length);
   } else if (reqPath === '/frontend') {
     reqPath = '/';
+  }
+
+  if (reqPath === '/admin' || reqPath === '/admin/' || reqPath === '/admin/login' || reqPath === '/admin/login.html') {
+    reqPath = '/admin/index.html';
   }
 
   const safeJoin = path.normalize(reqPath).replace(/^(\.\.[/\\])+/, '');
@@ -2680,22 +3031,45 @@ const server = http.createServer(async (req, res) => {
     filePath = path.join(ROOT, 'index.html');
   }
 
-  fs.stat(filePath, (err, stats) => {
-    if (err || !stats.isFile()) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      res.end('404 Not Found: ' + reqPath);
-      return;
-    }
+  await new Promise((resolve) => {
+    fs.stat(filePath, (err, stats) => {
+      if (err || !stats.isFile()) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('404 Not Found: ' + reqPath);
+        return resolve();
+      }
 
-    const ext = path.extname(filePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    res.writeHead(200, {
-      'Content-Type': contentType,
-      'Access-Control-Allow-Origin': '*'
+      const ext = path.extname(filePath).toLowerCase();
+      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Access-Control-Allow-Origin': '*'
+      });
+      const stream = fs.createReadStream(filePath);
+      stream.on('end', resolve);
+      stream.on('error', () => {
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'text/plain' });
+        }
+        res.end('Internal file read error');
+        resolve();
+      });
+      stream.pipe(res);
     });
-    fs.createReadStream(filePath).pipe(res);
   });
-});
+  } catch (err) {
+    console.error('[HTTP Request Handler Error]', err);
+    if (!res.headersSent) {
+      if (pathname === '/api' || pathname.startsWith('/api/')) {
+        return sendJson(res, 500, { success: false, error: err.message || 'Internal server error' });
+      }
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=UTF-8' });
+      res.end('Internal server error');
+    }
+  }
+}
+
+const server = http.createServer(requestHandler);
 
 if (require.main === module) {
   initMongo().then(() => {
@@ -2705,15 +3079,18 @@ if (require.main === module) {
     });
   });
 } else {
-  initMongo();
+  initMongo().catch(() => {});
 }
 
+server.handler = requestHandler;
 server.helpers = {
   calculateVerifiedCheckout,
   validateDeliveryLocation,
   normalizeProductRecord,
   validateProductReadyForApproval,
-  verifyFirebaseIdToken
+  verifyFirebaseIdToken,
+  verifyAdminToken,
+  ensureMongo
 };
 
 module.exports = server;
