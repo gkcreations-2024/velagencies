@@ -83,35 +83,44 @@ async function publicApiFetch(url, options = {}) {
 async function adminFetch(url, options = {}) {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Admin session expired. Please log in again.');
+    throw new Error('Admin session expired. Please sign in again with Firebase Authentication.');
   }
-  const token = await user.getIdToken();
-  const headers = Object.assign({}, options.headers || {}, {
-    Authorization: 'Bearer ' + token
-  });
-  if (options.body && typeof options.body === 'string' && !headers['Content-Type']) {
-    headers['Content-Type'] = 'application/json';
+  const sendWithToken = async (forceRefresh) => {
+    const token = await user.getIdToken(Boolean(forceRefresh));
+    const headers = Object.assign({}, options.headers || {}, {
+      Authorization: 'Bearer ' + token
+    });
+    if (options.body && typeof options.body === 'string' && !headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (typeof VelApi !== 'undefined' && VelApi && VelApi.requestRaw) {
+      return VelApi.requestRaw(url, Object.assign({}, options, { headers }));
+    }
+    try {
+      return await fetch(url, Object.assign({}, options, { headers }));
+    } catch (err) {
+      throw new Error('Backend server unreachable: ' + (err.message || 'Network error'));
+    }
+  };
+
+  let res = await sendWithToken(false);
+  if (res && res.status === 401) {
+    // Retry once with a freshly forced Firebase ID token in case the cached JWT expired
+    res = await sendWithToken(true);
   }
-  if (typeof VelApi !== 'undefined' && VelApi && VelApi.requestRaw) {
-    return VelApi.requestRaw(url, Object.assign({}, options, { headers }));
-  }
-  try {
-    return await fetch(url, Object.assign({}, options, { headers }));
-  } catch (err) {
-    throw new Error('Backend server unreachable: ' + (err.message || 'Network error'));
-  }
+  return res;
 }
 
 async function verifyBackendAdminSession(user) {
   try {
-    const idToken = await user.getIdToken();
+    const idToken = await user.getIdToken(true);
     const res = await adminFetch('/api/admin/login', {
       method: 'POST',
       body: JSON.stringify({ idToken })
     });
     const data = await safeParseApiJson(res, '/api/admin/login');
     if (res.status === 401 || res.status === 403 || !res.ok || !data.success) {
-      const err = new Error(data.error || `Admin authorization failed (HTTP ${res.status})`);
+      const err = new Error(data.error || `Firebase admin authorization failed (HTTP ${res.status})`);
       err.isAuthRejected = res.status === 401 || res.status === 403;
       throw err;
     }
@@ -141,27 +150,45 @@ async function verifyBackendAdminSession(user) {
   }
 }
 
-function login() {
+function formatFirebaseLoginError(err) {
+  const code = (err && err.code) || '';
+  if (code === 'auth/invalid-email') return 'Please enter a valid admin email address.';
+  if (code === 'auth/user-not-found' || code === 'auth/wrong-password' || code === 'auth/invalid-credential' || code === 'auth/invalid-login-credentials') {
+    return 'Invalid Firebase email or password. Ensure this user exists in Firebase Authentication (project velagencies-adc0b).';
+  }
+  if (code === 'auth/too-many-requests') return 'Too many failed login attempts. Wait a few minutes or reset the password in Firebase Console.';
+  if (code === 'auth/network-request-failed') return 'Network error connecting to Firebase Authentication.';
+  return 'Firebase login failed: ' + ((err && err.message) || 'Incorrect email or password.');
+}
+
+function login(e) {
+  if (e && e.preventDefault) e.preventDefault();
   const email = document.getElementById('emailInput').value.trim();
   const password = document.getElementById('passwordInput').value;
   const errEl = document.getElementById('loginError');
-  const loginBtn = document.querySelector('#loginScreen button');
+  const loginBtn = document.getElementById('loginBtn') || document.querySelector('#loginScreen button');
   errEl.style.display = 'none';
 
   if (!email || !password) {
-    errEl.textContent = 'Please enter your email and password.';
+    errEl.textContent = 'Please enter your Firebase admin email and password.';
     errEl.style.display = 'block';
-    return;
+    return false;
+  }
+
+  if (typeof auth === 'undefined' || !auth || typeof auth.signInWithEmailAndPassword !== 'function') {
+    errEl.textContent = 'Firebase Authentication SDK is not loaded.';
+    errEl.style.display = 'block';
+    return false;
   }
 
   if (loginBtn) {
     loginBtn.disabled = true;
-    loginBtn.textContent = 'Signing in...';
+    loginBtn.textContent = 'Signing in via Firebase...';
   }
 
   auth.signInWithEmailAndPassword(email, password)
     .catch((err) => {
-      errEl.textContent = 'Login failed: ' + (err.message || 'Incorrect email or password.');
+      errEl.textContent = formatFirebaseLoginError(err);
       errEl.style.display = 'block';
     })
     .finally(() => {
@@ -170,6 +197,7 @@ function login() {
         loginBtn.textContent = 'Log In';
       }
     });
+  return false;
 }
 
 function logout() {

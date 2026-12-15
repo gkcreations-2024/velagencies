@@ -13,13 +13,13 @@
    hiding this config.
 ═══════════════════════════════════════════════════════════════ */
 const firebaseConfig = {
-  apiKey: "AIzaSyDatQDrxbXTUqAj6KyZzO32vBkrrZjUh8Y",
-  authDomain: "thangamalarjewellerss.firebaseapp.com",
-  projectId: "thangamalarjewellerss",
-  storageBucket: "thangamalarjewellerss.firebasestorage.app",
-  messagingSenderId: "241914735213",
-  appId: "1:241914735213:web:e87f68fa600ba4fc442d64",
-  measurementId: "G-8KQ7JW6PJR"
+  apiKey: "AIzaSyA7QO30HB0ltNONH7OO7itj0BP3fmkvdZw",
+  authDomain: "velagencies-adc0b.firebaseapp.com",
+  projectId: "velagencies-adc0b",
+  storageBucket: "velagencies-adc0b.firebasestorage.app",
+  messagingSenderId: "413937152577",
+  appId: "1:413937152577:web:509231294dbeea715b8cc0",
+  measurementId: "G-57SBFF3J7J"
 };
 
 firebase.initializeApp(firebaseConfig);

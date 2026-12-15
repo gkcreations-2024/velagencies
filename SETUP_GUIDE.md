@@ -63,10 +63,10 @@ Keep these credentials secure. All of these services are already wired and activ
 - **Cloud Config:** Pass connection string via `MONGODB_URI` environment variable.
 
 ### D. Firebase (Authentication & Real-time Products)
-- **Project ID:** `thangamalarjewellerss`
-- **Auth Domain:** `thangamalarjewellerss.firebaseapp.com`
-- **Storage Bucket:** `thangamalarjewellerss.firebasestorage.app`
-- **API Key:** `AIzaSyDatQDrxbXTUqAj6KyZzO32vBkrrZjUh8Y`
+- **Project ID:** `velagencies-adc0b`
+- **Auth Domain:** `velagencies-adc0b.firebaseapp.com`
+- **Storage Bucket:** `velagencies-adc0b.firebasestorage.app`
+- **API Key:** `AIzaSyA7QO30HB0ltNONH7OO7itj0BP3fmkvdZw`
 - **Config Files:** `frontend/admin/js/firebase-config.js` and `frontend/js/firebase-config.js`
 
 ---
@@ -166,7 +166,7 @@ Admin panel: http://localhost:3456/admin/
 3. On the customer storefront, thumbnails are dynamically resized on-the-fly using Cloudinary transformations (`w_400,c_scale,q_auto,f_auto`) for maximum loading speed.
 
 ### C. Firebase Setup (Admin Auth & Products)
-1. **Admin Login:** Go to [Firebase Console](https://console.firebase.google.com/) → project `thangamalarjewellerss` → **Authentication** → **Users** → **Add user**. Enter the admin's email and password.
+1. **Admin Login:** Go to [Firebase Console](https://console.firebase.google.com/) → project `velagencies-adc0b` → **Authentication** → **Users** → **Add user**. Enter the admin's email and password.
 2. Now log into `/admin/` using that account.
 3. Products added in the admin panel are stored in Firestore collection `products`. The public site reads this collection in real-time.
 
@@ -336,7 +336,7 @@ In your **Vercel Project Settings → Environment Variables**:
 - **Solution:** Check `frontend/admin/js/cloudinary-config.js`. Ensure `CLOUDINARY_CLOUD_NAME = "tci2igsn"`, `CLOUDINARY_API_KEY = "746578622763281"`, and `CLOUDINARY_API_SECRET = "dKZGNijrSQhx33n_LfX-QS73NJ4"`.
 
 ### Q4: Admin login says "User not found" or "Wrong password"
-- **Solution:** Go to [Firebase Console](https://console.firebase.google.com/) → `thangamalarjewellerss` → **Authentication** → **Users** → click **Add user** or reset the password.
+- **Solution:** Go to [Firebase Console](https://console.firebase.google.com/) → `velagencies-adc0b` → **Authentication** → **Users** → click **Add user** or reset the password.
 
 ---
 

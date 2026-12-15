@@ -36,7 +36,7 @@ const PORT = process.env.PORT || 3456;
 const ROOT = path.join(__dirname, 'frontend');
 const MONGO_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017';
 const DB_NAME = process.env.MONGODB_DB || 'firecrackers_ecommerce';
-const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'thangamalarjewellerss';
+const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'velagencies-adc0b';
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
   .split(',')
   .map((e) => e.trim().toLowerCase())
@@ -522,93 +522,15 @@ async function verifyFirebaseIdToken(idToken) {
   };
 }
 
-function safeConstantEqual(a, b) {
-  const hA = crypto.createHash('sha256').update(String(a || '')).digest();
-  const hB = crypto.createHash('sha256').update(String(b || '')).digest();
-  return crypto.timingSafeEqual(hA, hB);
-}
-
-function createHmacAdminToken(adminIdentity) {
-  const secret = process.env.ADMIN_TOKEN_SECRET;
-  if (!secret) {
-    throw new Error('ADMIN_TOKEN_SECRET is not configured');
-  }
-  const nowSec = Math.floor(Date.now() / 1000);
-  const headerB64 = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-  const payloadB64 = Buffer.from(
-    JSON.stringify({
-      sub: adminIdentity.uid,
-      email: adminIdentity.email,
-      name: adminIdentity.name,
-      role: 'admin',
-      iat: nowSec,
-      exp: nowSec + 12 * 3600
-    })
-  ).toString('base64url');
-  const sigB64 = crypto.createHmac('sha256', secret).update(`${headerB64}.${payloadB64}`).digest('base64url');
-  return `${headerB64}.${payloadB64}.${sigB64}`;
-}
-
-function verifyHmacAdminToken(token) {
-  const secret = process.env.ADMIN_TOKEN_SECRET;
-  if (!secret || typeof token !== 'string') return null;
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-  const [headerB64, payloadB64, sigB64] = parts;
-  let header;
-  let payload;
-  try {
-    header = JSON.parse(base64UrlDecode(headerB64).toString('utf8'));
-    payload = JSON.parse(base64UrlDecode(payloadB64).toString('utf8'));
-  } catch (e) {
-    return null;
-  }
-  if (header.alg !== 'HS256') return null;
-  const expectedSig = crypto.createHmac('sha256', secret).update(`${headerB64}.${payloadB64}`).digest('base64url');
-  if (!safeConstantEqual(sigB64, expectedSig)) {
-    throw new Error('Invalid session token signature');
-  }
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (!payload.exp || payload.exp <= nowSec) {
-    throw new Error('Session token expired');
-  }
-  return {
-    uid: payload.sub || 'admin',
-    email: payload.email || '',
-    name: payload.name || payload.email || 'Admin'
-  };
-}
-
-async function verifyAdminToken(token) {
-  if (!token || typeof token !== 'string') {
-    throw new Error('Missing bearer token');
-  }
-  const parts = token.split('.');
-  if (parts.length === 3) {
-    try {
-      const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8'));
-      if (header && header.alg === 'HS256' && process.env.ADMIN_TOKEN_SECRET) {
-        const verifiedHmac = verifyHmacAdminToken(token);
-        if (verifiedHmac) return verifiedHmac;
-      }
-    } catch (err) {
-      if (err.message && (err.message.includes('expired') || err.message.includes('signature'))) {
-        throw err;
-      }
-    }
-  }
-  return verifyFirebaseIdToken(token);
-}
-
 async function requireAdmin(req, res) {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
-    sendJson(res, 401, { success: false, error: 'Admin authentication required (Bearer token missing)' });
+    sendJson(res, 401, { success: false, error: 'Firebase Authentication required (Bearer ID token missing)' });
     return null;
   }
   const token = authHeader.slice(7).trim();
   try {
-    return await verifyAdminToken(token);
+    return await verifyFirebaseIdToken(token);
   } catch (err) {
     sendJson(res, err.statusCode || 401, { success: false, error: 'Unauthorized: ' + err.message });
     return null;
@@ -1153,10 +1075,10 @@ async function requestHandler(req, res) {
     }
 
     // ═══════════════════════════════════════════
-    // ADMIN AUTHENTICATION & SESSION VERIFICATION APIs
+    // FIREBASE ADMIN AUTHENTICATION & SESSION VERIFICATION APIs
     // ═══════════════════════════════════════════
 
-    // POST /api/admin/login -> Verify Firebase ID Token OR env-configured admin credentials
+    // POST /api/admin/login -> Verify Firebase ID Token (or sign in via Firebase Identity Toolkit when FIREBASE_WEB_API_KEY is configured)
     if (pathname === '/api/admin/login' && isWriteMethod) {
       try {
         const body = await parseBody(req);
@@ -1168,102 +1090,82 @@ async function requestHandler(req, res) {
         ).trim();
 
         if (suppliedToken) {
-          const adminIdentity = await verifyAdminToken(suppliedToken);
+          const adminIdentity = await verifyFirebaseIdToken(suppliedToken);
           return sendJson(res, 200, {
             success: true,
+            idToken: suppliedToken,
             token: suppliedToken,
-            tokenType: 'bearer',
+            tokenType: 'firebase',
+            authProvider: 'firebase',
             admin: adminIdentity
           });
         }
 
-        const loginUser = String(body.email || body.username || '').trim();
+        const loginEmail = String(body.email || '').trim();
         const loginPass = String(body.password || '');
-        if (!loginUser || !loginPass) {
+        if (!loginEmail || !loginPass) {
           return sendJson(res, 400, {
             success: false,
-            error: 'Email/username and password (or Firebase idToken) are required.'
+            error: 'Firebase idToken or email and password are required.'
           });
         }
 
-        // 1) Optional env-configured admin login (never hardcoded credentials)
-        const envAdminPass = process.env.ADMIN_PASS || '';
-        const envAdminUser = process.env.ADMIN_USER || process.env.ADMIN_EMAIL || '';
-        const envTokenSecret = process.env.ADMIN_TOKEN_SECRET || '';
-        if (envAdminPass && envTokenSecret && envAdminUser) {
-          const userMatched = safeConstantEqual(loginUser.toLowerCase(), envAdminUser.toLowerCase());
-          const passMatched = safeConstantEqual(loginPass, envAdminPass);
-          if (userMatched && passMatched) {
-            const adminIdentity = {
-              uid: 'env-admin',
-              email: envAdminUser,
-              name: 'Vel Agencies Admin'
-            };
-            const token = createHmacAdminToken(adminIdentity);
-            return sendJson(res, 200, {
-              success: true,
-              token,
-              tokenType: 'session',
-              admin: adminIdentity
-            });
-          }
-          return sendJson(res, 401, { success: false, error: 'Invalid admin username or password.' });
-        }
-
-        // 2) Optional Firebase Identity Toolkit exchange if FIREBASE_WEB_API_KEY env var is set
         const fbWebKey = process.env.FIREBASE_WEB_API_KEY || '';
-        if (fbWebKey) {
-          const fbPayload = JSON.stringify({
-            email: loginUser,
-            password: loginPass,
-            returnSecureToken: true
-          });
-          const fbResp = await httpsRequestJson(
-            `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(fbWebKey)}`,
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(fbPayload)
-              }
-            },
-            fbPayload
-          );
-          if (fbResp.status !== 200 || !fbResp.data || !fbResp.data.idToken) {
-            const errMsg =
-              (fbResp.data && fbResp.data.error && fbResp.data.error.message) ||
-              'Invalid email or password.';
-            return sendJson(res, 401, { success: false, error: errMsg });
-          }
-          const adminIdentity = await verifyFirebaseIdToken(fbResp.data.idToken);
-          return sendJson(res, 200, {
-            success: true,
-            idToken: fbResp.data.idToken,
-            token: fbResp.data.idToken,
-            tokenType: 'firebase',
-            admin: adminIdentity
+        if (!fbWebKey) {
+          return sendJson(res, 400, {
+            success: false,
+            error: 'Authenticate via Firebase Authentication client SDK and pass Bearer idToken (or set FIREBASE_WEB_API_KEY in environment variables).'
           });
         }
 
-        return sendJson(res, 400, {
-          success: false,
-          error: 'Sign in with Firebase Authentication to obtain a Bearer idToken, or configure server login credentials in environment variables.'
+        const fbPayload = JSON.stringify({
+          email: loginEmail,
+          password: loginPass,
+          returnSecureToken: true
+        });
+        const fbResp = await httpsRequestJson(
+          `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(fbWebKey)}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(fbPayload)
+            }
+          },
+          fbPayload
+        );
+        if (fbResp.status !== 200 || !fbResp.data || !fbResp.data.idToken) {
+          const errMsg =
+            (fbResp.data && fbResp.data.error && fbResp.data.error.message) ||
+            'Invalid Firebase email or password.';
+          return sendJson(res, 401, { success: false, error: errMsg });
+        }
+
+        const adminIdentity = await verifyFirebaseIdToken(fbResp.data.idToken);
+        return sendJson(res, 200, {
+          success: true,
+          idToken: fbResp.data.idToken,
+          token: fbResp.data.idToken,
+          tokenType: 'firebase',
+          authProvider: 'firebase',
+          admin: adminIdentity
         });
       } catch (err) {
         return sendJson(res, err.statusCode || 401, {
           success: false,
-          error: err.message || 'Authentication failed'
+          error: err.message || 'Firebase authentication failed'
         });
       }
     }
 
-    // GET /api/admin/me and GET /api/admin/verify -> Confirm valid admin session
+    // GET /api/admin/me and GET /api/admin/verify -> Confirm valid Firebase admin session
     if ((pathname === '/api/admin/me' || pathname === '/api/admin/verify') && method === 'GET') {
       const admin = await requireAdmin(req, res);
       if (!admin) return;
       return sendJson(res, 200, {
         success: true,
         authenticated: true,
+        authProvider: 'firebase',
         admin,
         dbConnected: Boolean(db)
       });
@@ -3089,7 +2991,6 @@ server.helpers = {
   normalizeProductRecord,
   validateProductReadyForApproval,
   verifyFirebaseIdToken,
-  verifyAdminToken,
   ensureMongo
 };
 

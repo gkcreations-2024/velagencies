@@ -103,11 +103,13 @@ function checkComplianceContent() {
     ['frontend/css/style.css', 'css/style.css'],
     ['frontend/js/main.js', 'js/main.js'],
     ['frontend/js/api-client.js', 'js/api-client.js'],
+    ['frontend/js/firebase-config.js', 'js/firebase-config.js'],
     ['frontend/js/api-client.js', 'frontend/admin/js/api-client.js'],
     ['frontend/admin/index.html', 'admin/index.html'],
     ['frontend/admin/css/admin.css', 'admin/css/admin.css'],
     ['frontend/admin/js/admin.js', 'admin/js/admin.js'],
     ['frontend/admin/js/api-client.js', 'admin/js/api-client.js'],
+    ['frontend/admin/js/firebase-config.js', 'admin/js/firebase-config.js'],
     ['frontend/admin/js/cloudinary-config.js', 'admin/js/cloudinary-config.js']
   ];
   if (!fs.existsSync(path.join(__dirname, 'api/index.js'))) {
