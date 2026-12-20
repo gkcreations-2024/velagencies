@@ -4,10 +4,12 @@ const crypto = require('crypto');
 const dns = require('dns');
 const fs = require('fs');
 const path = require('path');
+const express = require('express');
+const cors = require('cors');
 const { MongoClient, ObjectId } = require('mongodb');
 
 // ═══════════════════════════════════════════
-// LIGHTWEIGHT .ENV LOADER (No external deps)
+// LIGHTWEIGHT .ENV LOADER (Host env vars always take precedence)
 // ═══════════════════════════════════════════
 (function loadEnv() {
   const envPath = path.join(__dirname, '.env');
@@ -33,15 +35,105 @@ const { MongoClient, ObjectId } = require('mongodb');
   }
 })();
 
-const PORT = process.env.PORT || 3456;
+const NODE_ENV = String(process.env.NODE_ENV || 'development').trim().toLowerCase();
+const IS_PRODUCTION = NODE_ENV === 'production';
+const PORT = Number(process.env.PORT) || 3456;
 const ROOT = path.join(__dirname, 'frontend');
-const MONGO_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017';
-const DB_NAME = process.env.MONGODB_DB || 'firecrackers_ecommerce';
-const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'velagencies-adc0b';
+const MONGO_URI = String(process.env.MONGODB_URI || (!IS_PRODUCTION ? 'mongodb://127.0.0.1:27017' : '')).trim();
+const DB_NAME = String(process.env.MONGODB_DB || 'firecrackers_ecommerce').trim();
+const FIREBASE_PROJECT_ID = String(process.env.FIREBASE_PROJECT_ID || 'velagencies-ffdf4').trim();
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
   .split(',')
   .map((e) => e.trim().toLowerCase())
   .filter(Boolean);
+
+function normalizeOrigin(rawUrl) {
+  const val = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!val) return '';
+  try {
+    const parsed = new URL(val);
+    return `${parsed.protocol}//${parsed.host}`.toLowerCase();
+  } catch (_) {
+    return val.toLowerCase();
+  }
+}
+
+function getAllowedCorsOrigins() {
+  const origins = new Set([
+    'https://velagencies.in',
+    'https://www.velagencies.in'
+  ]);
+  const envOriginLists = [
+    process.env.FRONTEND_URL,
+    process.env.CORS_ORIGINS,
+    process.env.ALLOWED_ORIGINS,
+    process.env.API_BASE_URL
+  ];
+  envOriginLists.forEach((raw) => {
+    String(raw || '')
+      .split(',')
+      .map((item) => normalizeOrigin(item))
+      .filter(Boolean)
+      .forEach((origin) => origins.add(origin));
+  });
+  if (!IS_PRODUCTION) {
+    origins.add(`http://localhost:${PORT}`);
+    origins.add(`http://127.0.0.1:${PORT}`);
+    origins.add('http://localhost:3456');
+    origins.add('http://127.0.0.1:3456');
+    origins.add('http://localhost:8888');
+    origins.add('http://127.0.0.1:8888');
+  }
+  return origins;
+}
+
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  const normalized = normalizeOrigin(origin);
+  if (!normalized) return false;
+  const allowed = getAllowedCorsOrigins();
+  if (allowed.has(normalized)) return true;
+  if (!IS_PRODUCTION && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)) {
+    return true;
+  }
+  return false;
+}
+
+function validateEnvironment() {
+  const errors = [];
+  const warnings = [];
+
+  if (!Number.isInteger(PORT) || PORT <= 0 || PORT > 65535) {
+    errors.push('PORT must be a valid TCP port between 1 and 65535.');
+  }
+  if (!MONGO_URI) {
+    errors.push('MONGODB_URI is required.');
+  } else if (IS_PRODUCTION && /127\.0\.0\.1|localhost/i.test(MONGO_URI)) {
+    warnings.push('MONGODB_URI points to localhost in production; configure MongoDB Atlas URI.');
+  }
+  if (!FIREBASE_PROJECT_ID) {
+    errors.push('FIREBASE_PROJECT_ID is required for admin authentication verification.');
+  }
+  if (IS_PRODUCTION) {
+    const rawCors = `${process.env.FRONTEND_URL || ''},${process.env.CORS_ORIGINS || ''}`;
+    if (!process.env.FRONTEND_URL && !process.env.CORS_ORIGINS) {
+      warnings.push('FRONTEND_URL/CORS_ORIGINS not explicitly set; defaulting trusted origins to https://velagencies.in and https://www.velagencies.in.');
+    } else if (/localhost|127\.0\.0\.1/i.test(rawCors)) {
+      warnings.push('Localhost URL detected in production FRONTEND_URL/CORS_ORIGINS.');
+    }
+  }
+  if (!process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
+    warnings.push('CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET not set; admin product uploads will store safely in MongoDB media_uploads.');
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    environment: NODE_ENV,
+    allowedOrigins: Array.from(getAllowedCorsOrigins())
+  };
+}
 
 let mongoClient = null;
 let db = null;
@@ -225,6 +317,9 @@ const DEFAULT_TAX_CONFIG = {
 // DATABASE INITIALIZATION
 // ═══════════════════════════════════════════
 async function connectMongoClientWithDnsFallback() {
+  if (!MONGO_URI) {
+    throw new Error('MONGODB_URI is not configured.');
+  }
   if (!mongoClient) {
     mongoClient = new MongoClient(MONGO_URI, {
       serverSelectionTimeoutMS: 8000,
@@ -403,13 +498,7 @@ const MIME_TYPES = {
 };
 
 function sendJson(res, statusCode, data) {
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=UTF-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization'
-  });
-  res.end(JSON.stringify(data));
+  return res.status(statusCode).json(data);
 }
 
 function parseBody(req, maxBytes = 6 * 1024 * 1024) {
@@ -1092,21 +1181,12 @@ async function calculateVerifiedCheckout(rawItems, shippingAddress = {}) {
 }
 
 // ═══════════════════════════════════════════
-// HTTP REQUEST ROUTER
+// EXPRESS REQUEST ROUTER
 // ═══════════════════════════════════════════
-async function requestHandler(req, res) {
+async function routeRequestHandler(req, res) {
   let pathname = '/';
   try {
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization'
-      });
-      return res.end();
-    }
-
-    const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const urlObj = new URL(req.originalUrl || req.url, `http://${req.headers.host || 'localhost'}`);
     pathname = urlObj.pathname;
     if (pathname.startsWith('/api/') && pathname.length > 5) {
       pathname = pathname.replace(/\/+$/, '');
@@ -1115,7 +1195,7 @@ async function requestHandler(req, res) {
     const method = String(req.method || 'GET').toUpperCase();
     const isWriteMethod = method === 'POST' || method === 'PUT' || method === 'PATCH';
 
-    // Ensure MongoDB connects reliably on Vercel serverless cold starts before API handlers run
+    // Ensure MongoDB connects reliably before API handlers execute
     if (pathname.startsWith('/api/')) {
       await ensureMongo();
     }
@@ -1123,9 +1203,11 @@ async function requestHandler(req, res) {
     // GET /api/health -> Server & MongoDB readiness check
     if (pathname === '/api/health' && method === 'GET') {
       return sendJson(res, 200, {
+        status: 'success',
+        message: 'Backend is running',
         success: true,
-        status: db ? 'ok' : 'degraded',
         service: 'vel-agencies-api',
+        environment: NODE_ENV,
         dbConnected: Boolean(db),
         dbName: DB_NAME,
         dbError: db ? null : (mongoLastError || 'MongoDB not connected'),
@@ -1329,14 +1411,18 @@ async function requestHandler(req, res) {
         return sendJson(res, 404, { success: false, error: 'Licence document file not found' });
       }
       const buf = Buffer.from(fileDoc.dataBase64, 'base64');
-      res.writeHead(200, {
-        'Content-Type': fileDoc.mimeType || 'application/octet-stream',
-        'Content-Disposition': `inline; filename="${(fileDoc.filename || 'peso-licence').replace(/"/g, '')}"`,
-        'Content-Length': buf.length,
-        'Cache-Control': 'no-store',
-        'Access-Control-Allow-Origin': '*'
-      });
-      return res.end(buf);
+      const frameAncestors = ["'self'", ...Array.from(getAllowedCorsOrigins())].join(' ');
+      res.removeHeader('X-Frame-Options');
+      return res
+        .status(200)
+        .set({
+          'Content-Type': fileDoc.mimeType || 'application/octet-stream',
+          'Content-Disposition': `inline; filename="${(fileDoc.filename || 'peso-licence').replace(/"/g, '')}"`,
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': `frame-ancestors ${frameAncestors}`
+        })
+        .send(buf);
     } catch (err) {
       return sendJson(res, 500, { success: false, error: err.message });
     }
@@ -1439,13 +1525,14 @@ async function requestHandler(req, res) {
       const doc = await mediaCollection.findOne({ _id: new ObjectId(mediaId) });
       if (!doc || !doc.dataBase64) return sendJson(res, 404, { success: false, error: 'Media not found' });
       const buf = Buffer.from(doc.dataBase64, 'base64');
-      res.writeHead(200, {
-        'Content-Type': doc.mimeType || 'image/jpeg',
-        'Content-Length': buf.length,
-        'Cache-Control': 'public, max-age=86400',
-        'Access-Control-Allow-Origin': '*'
-      });
-      return res.end(buf);
+      return res
+        .status(200)
+        .set({
+          'Content-Type': doc.mimeType || 'image/jpeg',
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'public, max-age=86400'
+        })
+        .send(buf);
     } catch (err) {
       return sendJson(res, 404, { success: false, error: 'Invalid media ID' });
     }
@@ -2006,13 +2093,14 @@ async function requestHandler(req, res) {
       const fileDoc = await complianceDocsCollection.findOne({ _id: new ObjectId(licenceDoc.documentId) });
       if (!fileDoc || !fileDoc.dataBase64) return sendJson(res, 404, { success: false, error: 'Document missing' });
       const buf = Buffer.from(fileDoc.dataBase64, 'base64');
-      res.writeHead(200, {
-        'Content-Type': fileDoc.mimeType || 'application/octet-stream',
-        'Content-Disposition': `inline; filename="${(fileDoc.filename || 'peso-licence').replace(/"/g, '')}"`,
-        'Content-Length': buf.length,
-        'Access-Control-Allow-Origin': '*'
-      });
-      return res.end(buf);
+      return res
+        .status(200)
+        .set({
+          'Content-Type': fileDoc.mimeType || 'application/octet-stream',
+          'Content-Disposition': `inline; filename="${(fileDoc.filename || 'peso-licence').replace(/"/g, '')}"`,
+          'Content-Length': String(buf.length)
+        })
+        .send(buf);
     } catch (err) {
       return sendJson(res, 500, { success: false, error: err.message });
     }
@@ -3208,62 +3296,166 @@ async function requestHandler(req, res) {
   await new Promise((resolve) => {
     fs.stat(filePath, (err, stats) => {
       if (err || !stats.isFile()) {
-        res.writeHead(404, { 'Content-Type': 'text/plain' });
-        res.end('404 Not Found: ' + reqPath);
+        res.status(404).type('text/plain').send('404 Not Found: ' + reqPath);
         return resolve();
       }
 
       const ext = path.extname(filePath).toLowerCase();
       const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-      res.writeHead(200, {
-        'Content-Type': contentType,
-        'Access-Control-Allow-Origin': '*'
-      });
+      res.status(200).setHeader('Content-Type', contentType);
       const stream = fs.createReadStream(filePath);
       stream.on('end', resolve);
       stream.on('error', () => {
         if (!res.headersSent) {
-          res.writeHead(500, { 'Content-Type': 'text/plain' });
+          res.status(500).type('text/plain').send('Internal file read error');
+        } else {
+          res.end();
         }
-        res.end('Internal file read error');
         resolve();
       });
       stream.pipe(res);
     });
   });
   } catch (err) {
-    console.error('[HTTP Request Handler Error]', err);
+    console.error('[Express Request Handler Error]', err);
     if (!res.headersSent) {
       if (pathname === '/api' || pathname.startsWith('/api/')) {
-        return sendJson(res, 500, { success: false, error: err.message || 'Internal server error' });
+        return sendJson(res, 500, {
+          success: false,
+          error: IS_PRODUCTION ? 'Internal server error' : (err.message || 'Internal server error')
+        });
       }
-      res.writeHead(500, { 'Content-Type': 'text/plain; charset=UTF-8' });
-      res.end('Internal server error');
+      res.status(500).type('text/plain; charset=UTF-8').send('Internal server error');
     }
   }
 }
 
-const server = http.createServer(requestHandler);
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Security headers applied on every response
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  if (IS_PRODUCTION) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
+// Concise HTTP request logger (never logs secrets, Authorization headers, or payloads)
+app.use((req, res, next) => {
+  const startMs = Date.now();
+  res.on('finish', () => {
+    const ms = Date.now() - startMs;
+    if (IS_PRODUCTION || String(req.originalUrl || '').startsWith('/api')) {
+      console.log(`[${new Date().toISOString()}] ${req.method} ${req.originalUrl} -> ${res.statusCode} (${ms}ms)`);
+    }
+  });
+  next();
+});
+
+const corsOptions = {
+  origin(origin, callback) {
+    if (isOriginAllowed(origin)) {
+      return callback(null, true);
+    }
+    const corsErr = new Error('Origin not allowed by CORS policy');
+    corsErr.statusCode = 403;
+    return callback(corsErr);
+  },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  credentials: true,
+  optionsSuccessStatus: 204
+};
+
+app.use(cors(corsOptions));
+app.options(/.*/, cors(corsOptions));
+app.use(express.json({ limit: '7mb' }));
+
+app.use((req, res, next) => routeRequestHandler(req, res).catch(next));
+
+// Express centralized error-handling middleware (CORS, malformed JSON, payload limit, unexpected faults)
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  const isApi = String(req.originalUrl || req.url || '').startsWith('/api');
+  if (res.headersSent) return next(err);
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ success: false, error: 'Invalid JSON request payload' });
+  }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ success: false, error: 'Request payload too large' });
+  }
+  const status = Number(err.statusCode || err.status) || 500;
+  console.error('[Express Error]', status, err.message || 'Unhandled error');
+  if (isApi || status === 403) {
+    return res.status(status).json({
+      success: false,
+      error: status >= 500 && IS_PRODUCTION ? 'Internal server error' : (err.message || 'Server error')
+    });
+  }
+  return res.status(status).type('text/plain; charset=UTF-8').send(status >= 500 ? 'Internal server error' : err.message);
+});
+
+const server = http.createServer(app);
+
+async function shutdownGracefully(signal) {
+  console.log(`Received ${signal}; shutting down Vel Agencies backend...`);
+  try {
+    await new Promise((resolve) => server.close(resolve));
+    if (mongoClient) {
+      await mongoClient.close().catch(() => {});
+    }
+  } finally {
+    process.exit(0);
+  }
+}
 
 if (require.main === module) {
+  const envReport = validateEnvironment();
+  console.log(`Environment mode: ${envReport.environment}`);
+  console.log(`Trusted CORS origins: ${envReport.allowedOrigins.join(', ')}`);
+  envReport.warnings.forEach((w) => console.warn('[Env Warning]', w));
+  if (!envReport.ok) {
+    envReport.errors.forEach((e) => console.error('[Env Error]', e));
+    if (IS_PRODUCTION) {
+      process.exit(1);
+    }
+  }
+
+  process.on('SIGINT', () => shutdownGracefully('SIGINT'));
+  process.on('SIGTERM', () => shutdownGracefully('SIGTERM'));
+
   initMongo().then(() => {
     server.listen(PORT, () => {
-      console.log(`Server running at http://localhost:${PORT}/`);
-      console.log(`Admin panel: http://localhost:${PORT}/admin/`);
+      console.log(`Express server running on port ${PORT}`);
+      if (!IS_PRODUCTION) {
+        console.log(`Local storefront: http://localhost:${PORT}/`);
+        console.log(`Local admin panel: http://localhost:${PORT}/admin/`);
+      }
     });
   });
 } else {
   initMongo().catch(() => {});
 }
 
-server.handler = requestHandler;
+server.app = app;
+server.handler = app;
 server.helpers = {
   calculateVerifiedCheckout,
   validateDeliveryLocation,
   normalizeProductRecord,
   validateProductReadyForApproval,
   verifyFirebaseIdToken,
-  ensureMongo
+  ensureMongo,
+  validateEnvironment,
+  getAllowedCorsOrigins,
+  isOriginAllowed
 };
 
 module.exports = server;

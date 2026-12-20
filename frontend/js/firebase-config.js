@@ -1,26 +1,22 @@
 /* ═══════════════════════════════════════════════════════════════
-   FIREBASE CONFIG — Vel Agencies (public site)
+   FIREBASE CONFIG — Vel Agencies (reference copy)
    ───────────────────────────────────────────────────────────────
-   Replace the values below with the ones from your own Firebase
-   project: Firebase Console → Project settings → General →
-   "Your apps" → Web app → SDK setup and configuration → Config.
-
-   This same file (with the same values) also lives in
-   admin/js/firebase-config.js — keep both copies in sync.
-
-   These values are safe to expose in client-side code; Firebase
-   security is enforced by firestore.rules (see /backend), not by
-   hiding this config.
+   Matches frontend/admin/js/firebase-config.js and backend
+   FIREBASE_PROJECT_ID ("velagencies-ffdf4").
+   Note: Public storefront uses REST APIs backed by MongoDB Atlas;
+   Firebase is used for Admin Authentication in /admin/.
 ═══════════════════════════════════════════════════════════════ */
 const firebaseConfig = {
-  apiKey: "AIzaSyA7QO30HB0ltNONH7OO7itj0BP3fmkvdZw",
-  authDomain: "velagencies-adc0b.firebaseapp.com",
-  projectId: "velagencies-adc0b",
-  storageBucket: "velagencies-adc0b.firebasestorage.app",
-  messagingSenderId: "413937152577",
-  appId: "1:413937152577:web:509231294dbeea715b8cc0",
-  measurementId: "G-57SBFF3J7J"
+  apiKey: "AIzaSyAgu2W8WoG7U4NgbCvHDVuadXtSFNU1SNk",
+  authDomain: "velagencies-ffdf4.firebaseapp.com",
+  projectId: "velagencies-ffdf4",
+  storageBucket: "velagencies-ffdf4.firebasestorage.app",
+  messagingSenderId: "473143164142",
+  appId: "1:473143164142:web:ef935a1a0f30e0eb3b87ff",
+  measurementId: "G-3B977W5R2G"
 };
 
-firebase.initializeApp(firebaseConfig);
-const db = firebase.firestore();
+if (typeof firebase !== 'undefined' && firebase.initializeApp) {
+  firebase.initializeApp(firebaseConfig);
+}
+const db = typeof firebase !== 'undefined' && typeof firebase.firestore === 'function' ? firebase.firestore() : null;

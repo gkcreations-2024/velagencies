@@ -92,34 +92,39 @@ function checkComplianceContent() {
     if (!adminHtml.includes(tabId)) errors.push(`Missing admin tab: ${tabId}`);
   });
 
-  // 7. Server-side validation & auth checks
+  // 7. Server-side validation, Express, CORS & auth checks
   if (!serverJs.includes('requireAdmin') || !serverJs.includes('calculateVerifiedCheckout')) {
     errors.push('Missing server-side admin auth or verified checkout logic');
   }
-
-  // 8. Mirror sync check
-  const syncPairs = [
-    ['frontend/index.html', 'index.html'],
-    ['frontend/css/style.css', 'css/style.css'],
-    ['frontend/js/main.js', 'js/main.js'],
-    ['frontend/js/api-client.js', 'js/api-client.js'],
-    ['frontend/js/firebase-config.js', 'js/firebase-config.js'],
-    ['frontend/js/api-client.js', 'frontend/admin/js/api-client.js'],
-    ['frontend/admin/index.html', 'admin/index.html'],
-    ['frontend/admin/css/admin.css', 'admin/css/admin.css'],
-    ['frontend/admin/js/admin.js', 'admin/js/admin.js'],
-    ['frontend/admin/js/api-client.js', 'admin/js/api-client.js'],
-    ['frontend/admin/js/firebase-config.js', 'admin/js/firebase-config.js'],
-    ['frontend/admin/js/cloudinary-config.js', 'admin/js/cloudinary-config.js']
-  ];
-  if (!fs.existsSync(path.join(__dirname, 'api/index.js'))) {
-    errors.push('Missing Vercel serverless API entrypoint: api/index.js');
+  if (!serverJs.includes("require('express')") || !serverJs.includes("require('cors')")) {
+    errors.push('server.js must use Express and cors middleware');
   }
-  syncPairs.forEach(([src, dst]) => {
-    const a = fs.readFileSync(path.join(__dirname, src), 'utf8');
-    const b = fs.readFileSync(path.join(__dirname, dst), 'utf8');
-    if (a !== b) errors.push(`Root mirror out of sync: ${src} !== ${dst}`);
-  });
+
+  // 8. Netlify + Hostinger migration checks (no Vercel configs left, shared api-client synced)
+  if (fs.existsSync(path.join(__dirname, 'vercel.json'))) {
+    errors.push('Vercel config vercel.json should be removed');
+  }
+  if (fs.existsSync(path.join(__dirname, 'api/index.js'))) {
+    errors.push('Vercel serverless entrypoint api/index.js should be removed');
+  }
+  const netlifyTomlPath = path.join(__dirname, 'netlify.toml');
+  if (!fs.existsSync(netlifyTomlPath)) {
+    errors.push('Missing Netlify configuration: netlify.toml');
+  } else {
+    const netlifyToml = fs.readFileSync(netlifyTomlPath, 'utf8');
+    if (!netlifyToml.includes('publish = "frontend"')) {
+      errors.push('netlify.toml must publish the "frontend" directory');
+    }
+  }
+
+  const feApiClient = fs.readFileSync(path.join(__dirname, 'frontend/js/api-client.js'), 'utf8');
+  const admApiClient = fs.readFileSync(path.join(__dirname, 'frontend/admin/js/api-client.js'), 'utf8');
+  if (feApiClient !== admApiClient) {
+    errors.push('API client out of sync: frontend/js/api-client.js !== frontend/admin/js/api-client.js');
+  }
+  if (feApiClient.includes('.vercel.app') || feApiClient.includes('firecracker-five')) {
+    errors.push('Legacy Vercel URL still present in api-client.js');
+  }
 
   return errors;
 }

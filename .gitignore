@@ -2,18 +2,26 @@
 backend/seed/.env
 backend/seed/serviceAccountKey.json
 **/serviceAccountKey*.json
+.env
+.env.*
 *.env
 !*.env.example
+!.env.example
 
 # Node
 node_modules/
 npm-debug.log*
 
-# Firebase
+# Hosting & Build caches
+.netlify/
 .firebase/
 firebase-debug.log
 firestore-debug.log
 ui-debug.log
+
+# Logs
+logs/
+*.log
 
 # OS / editor
 .DS_Store

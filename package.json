@@ -1,14 +1,18 @@
 {
-  "name": "firecracker",
+  "name": "velagencies",
   "version": "1.0.0",
-  "description": "Vel Agencies e-commerce web platform with product catalog, cart drawer, online checkout, MongoDB orders storage, and admin panel.",
+  "description": "Vel Agencies e-commerce web platform with product catalog, cart drawer, online checkout, MongoDB Atlas storage, Express backend, and admin panel.",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "scripts": {
     "test": "node test-project.js",
     "start": "node server.js"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Thirukarthikj/firecracker.git"
+    "url": "git+https://github.com/gkcreations-2024/velagencies.git"
   },
   "keywords": [
     "firecrackers",
@@ -20,10 +24,12 @@
   "author": "Thirukarthik J",
   "license": "ISC",
   "bugs": {
-    "url": "https://github.com/Thirukarthikj/firecracker/issues"
+    "url": "https://github.com/gkcreations-2024/velagencies/issues"
   },
-  "homepage": "https://github.com/Thirukarthikj/firecracker#readme",
+  "homepage": "https://github.com/gkcreations-2024/velagencies#readme",
   "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
     "mongodb": "^7.9.0"
   }
 }

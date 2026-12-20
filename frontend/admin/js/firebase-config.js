@@ -1,18 +1,17 @@
 /* ═══════════════════════════════════════════════════════════════
-   FIREBASE CONFIG — Vel Agencies (admin panel)
+   FIREBASE CONFIG — Vel Agencies (admin panel authentication)
    ───────────────────────────────────────────────────────────────
-   MUST be the exact same values as frontend/js/firebase-config.js —
-   both the public site and the admin panel talk to the same
-   Firebase project.
+   MUST match frontend/js/firebase-config.js and backend
+   FIREBASE_PROJECT_ID ("velagencies-ffdf4").
 ═══════════════════════════════════════════════════════════════ */
 const firebaseConfig = {
-  apiKey: "AIzaSyA7QO30HB0ltNONH7OO7itj0BP3fmkvdZw",
-  authDomain: "velagencies-adc0b.firebaseapp.com",
-  projectId: "velagencies-adc0b",
-  storageBucket: "velagencies-adc0b.firebasestorage.app",
-  messagingSenderId: "413937152577",
-  appId: "1:413937152577:web:509231294dbeea715b8cc0",
-  measurementId: "G-57SBFF3J7J"
+  apiKey: "AIzaSyAgu2W8WoG7U4NgbCvHDVuadXtSFNU1SNk",
+  authDomain: "velagencies-ffdf4.firebaseapp.com",
+  projectId: "velagencies-ffdf4",
+  storageBucket: "velagencies-ffdf4.firebasestorage.app",
+  messagingSenderId: "473143164142",
+  appId: "1:473143164142:web:ef935a1a0f30e0eb3b87ff",
+  measurementId: "G-3B977W5R2G"
 };
 
 firebase.initializeApp(firebaseConfig);

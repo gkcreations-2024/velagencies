@@ -155,7 +155,7 @@ function formatFirebaseLoginError(err) {
   const code = (err && err.code) || '';
   if (code === 'auth/invalid-email') return 'Please enter a valid admin email address.';
   if (code === 'auth/user-not-found' || code === 'auth/wrong-password' || code === 'auth/invalid-credential' || code === 'auth/invalid-login-credentials') {
-    return 'Invalid Firebase email or password. Ensure this user exists in Firebase Authentication (project velagencies-adc0b).';
+    return 'Invalid Firebase email or password. Ensure this user exists in Firebase Authentication (project velagencies-ffdf4).';
   }
   if (code === 'auth/too-many-requests') return 'Too many failed login attempts. Wait a few minutes or reset the password in Firebase Console.';
   if (code === 'auth/network-request-failed') return 'Network error connecting to Firebase Authentication.';
@@ -1862,7 +1862,7 @@ function renderOrders() {
       const offerPrice = Number(item.offerPrice !== undefined ? item.offerPrice : item.price) || 0;
       const mrp = Number(item.mrp) > 0 ? Number(item.mrp) : offerPrice;
       const lineTotal = qty * offerPrice;
-      const imgTag = item.image ? `<img src="${escapeHtml(item.image)}" alt="" class="order-item-img" onerror="this.onerror=null;this.src='../images/placeholder.jpg'">` : '';
+      const imgTag = item.image ? `<img src="${escapeHtml(resolveMediaUrl(item.image))}" alt="" class="order-item-img" onerror="this.onerror=null;this.src='../images/placeholder.jpg'">` : '';
       return `
         <tr>
           <td>${imgTag}<strong>${escapeHtml(item.name || 'Cracker Item')}</strong> ${item.sku ? `<span style="font-size:0.75rem;color:#888">(${escapeHtml(item.sku)})</span>` : ''}</td>
@@ -1999,7 +1999,7 @@ function openOrderDetails(orderId) {
       const sub = q * offer;
       modalMrpCalc += (q * mrp);
       modalOfferCalc += sub;
-      const imgTag = item.image ? `<img src="${escapeHtml(item.image)}" alt="" class="order-item-img" onerror="this.onerror=null;this.src='../images/placeholder.jpg'">` : '';
+      const imgTag = item.image ? `<img src="${escapeHtml(resolveMediaUrl(item.image))}" alt="" class="order-item-img" onerror="this.onerror=null;this.src='../images/placeholder.jpg'">` : '';
       return `
         <tr>
           <td>${imgTag}<strong>${escapeHtml(item.name || 'Cracker Item')}</strong> ${item.sku ? `<span style="font-size:0.75rem;color:#888">(${escapeHtml(item.sku)})</span>` : ''}</td>

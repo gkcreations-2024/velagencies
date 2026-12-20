@@ -1,11 +1,13 @@
 /* ═══════════════════════════════════════════════════════════════
    VEL AGENCIES — SHARED API CLIENT & ERROR HANDLER
-   - Resolves backend API base URL across localhost, Vercel, and static domains (e.g. velagencies.in)
+   - Resolves backend API base URL cleanly across local development
+     and production Netlify -> Hostinger API (https://api.velagencies.in)
+   - Supports optional override via window.VEL_API_BASE or <meta name="vel-api-base">
    - Validates Content-Type and prevents HTML responses from being parsed as JSON
    - Normalizes network and backend unreachable errors with clear user-facing messages
 ═══════════════════════════════════════════════════════════════ */
 (function (global) {
-  var DEFAULT_REMOTE_API_BASE = 'https://firecracker-five.vercel.app';
+  var DEFAULT_PRODUCTION_API_BASE = 'https://api.velagencies.in';
   var _overrideBase = null;
   var _resolvedBase = null;
   var _resolvePromise = null;
@@ -29,12 +31,24 @@
     return null;
   }
 
-  function isLocalOrVercelOrigin() {
+  function isLocalOrigin() {
     if (typeof window === 'undefined' || !window.location) return true;
     var host = String(window.location.hostname || '').toLowerCase();
-    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
-    if (host.slice(-11) === '.vercel.app') return true;
-    return false;
+    return !host || host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  }
+
+  function isApiHost() {
+    if (typeof window === 'undefined' || !window.location) return false;
+    var host = String(window.location.hostname || '').toLowerCase();
+    return host === 'api.velagencies.in' || host.indexOf('api.') === 0;
+  }
+
+  function resolveImmediateBaseUrl() {
+    var explicit = getConfiguredOverride();
+    if (explicit !== null) return explicit;
+    if (_resolvedBase !== null) return _resolvedBase;
+    if (isLocalOrigin() || isApiHost()) return '';
+    return DEFAULT_PRODUCTION_API_BASE;
   }
 
   function looksLikeHtml(text) {
@@ -53,7 +67,7 @@
     var timer = controller
       ? setTimeout(function () {
           controller.abort();
-        }, timeoutMs || 3500)
+        }, timeoutMs || 5000)
       : null;
 
     try {
@@ -70,7 +84,7 @@
         return { ok: false, reason: 'html_response', status: res.status };
       }
       var parsed = raw ? JSON.parse(raw) : null;
-      if (res.ok && parsed && typeof parsed === 'object' && parsed.success === true) {
+      if (res.ok && parsed && typeof parsed === 'object' && (parsed.success === true || parsed.status === 'success')) {
         return { ok: true, status: res.status, health: parsed };
       }
       return { ok: false, reason: 'unexpected_payload', status: res.status, parsed: parsed };
@@ -82,13 +96,7 @@
   }
 
   async function probeHealth(baseUrl, timeoutMs) {
-    var result = await probeJsonEndpoint(baseUrl, '/api/health', timeoutMs);
-    if (result.ok) return result;
-    // Compatibility fallback if remote backend hasn't yet redeployed /api/health but responds JSON on /api/settings/offer
-    if (result.reason === 'unexpected_payload' && result.status === 404 && result.parsed && typeof result.parsed.success === 'boolean') {
-      return probeJsonEndpoint(baseUrl, '/api/settings/offer', timeoutMs);
-    }
-    return result;
+    return probeJsonEndpoint(baseUrl, '/api/health', timeoutMs);
   }
 
   async function resolveBaseUrl() {
@@ -98,31 +106,15 @@
       return explicit;
     }
     if (_resolvedBase !== null) return _resolvedBase;
-    if (isLocalOrVercelOrigin()) {
+    if (isLocalOrigin() || isApiHost()) {
       _resolvedBase = '';
       return _resolvedBase;
     }
     if (_resolvePromise) return _resolvePromise;
 
     _resolvePromise = (async function () {
-      // Probe same-origin first in case custom domain DNS/reverse-proxy serves Node backend directly
-      var sameOrigin = await probeHealth('', 3000);
-      if (sameOrigin.ok) {
-        _resolvedBase = '';
-        return _resolvedBase;
-      }
-
-      // Fall back to Vercel Node/MongoDB backend when served from static hosting (e.g. Hostinger)
-      var remote = await probeHealth(DEFAULT_REMOTE_API_BASE, 6000);
-      if (remote.ok) {
-        _resolvedBase = DEFAULT_REMOTE_API_BASE;
-        return _resolvedBase;
-      }
-
-      _resolvePromise = null;
-      var netErr = new Error('Backend server unreachable. Unable to connect to API server or database service.');
-      netErr.isNetworkError = true;
-      throw netErr;
+      _resolvedBase = DEFAULT_PRODUCTION_API_BASE;
+      return _resolvedBase;
     })();
 
     return _resolvePromise;
@@ -146,11 +138,7 @@
       return val;
     }
     if (val.indexOf('/api/') === 0) {
-      var base = _resolvedBase !== null
-        ? _resolvedBase
-        : (getConfiguredOverride() !== null
-          ? getConfiguredOverride()
-          : (isLocalOrVercelOrigin() ? '' : DEFAULT_REMOTE_API_BASE));
+      var base = resolveImmediateBaseUrl();
       return base ? base + val : val;
     }
     return val;
@@ -175,7 +163,7 @@
           res.status +
           ') for ' +
           endpoint +
-          '. Check API routing or server deployment.'
+          '. Check API routing or Hostinger backend deployment.'
       );
       htmlErr.status = res.status;
       htmlErr.isHtmlResponse = true;
@@ -214,27 +202,10 @@
     var opts = Object.assign({}, options || {});
     var targetUrl = await buildUrl(path);
     try {
-      var res = await fetch(targetUrl, opts);
-      // If a stale same-origin hit returned an HTML 404 before remote fallback resolved on custom domains, retry remote once
-      var ct = res.headers && res.headers.get('content-type')
-        ? String(res.headers.get('content-type')).toLowerCase()
-        : '';
-      if (
-        !isAbsoluteUrl(path) &&
-        !isLocalOrVercelOrigin() &&
-        getConfiguredOverride() === null &&
-        _resolvedBase === '' &&
-        res.status === 404 &&
-        ct.indexOf('text/html') !== -1
-      ) {
-        _resolvedBase = DEFAULT_REMOTE_API_BASE;
-        var retryUrl = DEFAULT_REMOTE_API_BASE + (String(path).charAt(0) === '/' ? path : '/' + path);
-        return await fetch(retryUrl, opts);
-      }
-      return res;
+      return await fetch(targetUrl, opts);
     } catch (fetchErr) {
       var err = new Error(
-        'Backend server unreachable. Unable to reach ' + path + ' (' + (fetchErr.message || 'network error') + ').'
+        'Backend server unreachable. Unable to reach ' + targetUrl + ' (' + (fetchErr.message || 'network error') + ').'
       );
       err.isNetworkError = true;
       err.cause = fetchErr;
@@ -266,14 +237,14 @@
   }
 
   global.VelApi = {
-    DEFAULT_REMOTE_API_BASE: DEFAULT_REMOTE_API_BASE,
+    DEFAULT_PRODUCTION_API_BASE: DEFAULT_PRODUCTION_API_BASE,
     setBaseUrl: function (url) {
       _overrideBase = url === null ? null : trimTrailingSlash(url);
       _resolvedBase = _overrideBase;
       _resolvePromise = null;
     },
     getResolvedBaseUrl: function () {
-      return _resolvedBase;
+      return resolveImmediateBaseUrl();
     },
     resolveBaseUrl: resolveBaseUrl,
     buildUrl: buildUrl,
@@ -281,6 +252,7 @@
     parseResponse: parseResponse,
     requestRaw: requestRaw,
     requestJson: requestJson,
-    healthCheck: healthCheck
+    healthCheck: healthCheck,
+    probeHealth: probeHealth
   };
 })(typeof window !== 'undefined' ? window : globalThis);
