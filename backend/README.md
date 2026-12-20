@@ -1,6 +1,6 @@
 # backend/ — Legacy Firebase Reference & One-Time Seed Tools
 
-> **Note:** The active production backend for **Vel Agencies** is [../server.js](../server.js) (Node.js + Express.js + MongoDB Atlas), deployed on Hostinger (`https://api.velagencies.in`), while the frontend (`../frontend/`) is hosted on Netlify (`https://velagencies.in`). See [../DEPLOYMENT_GUIDE.md](../DEPLOYMENT_GUIDE.md) for current deployment instructions.
+> **Note:** The active production backend for **Vel Agencies** is [../server.js](../server.js) (Node.js + Express.js + MongoDB Atlas), deployed on Hostinger (`https://api.velagencies.in`), while the frontend (`../frontend/`) is deployed to Hostinger `public_html/` (`https://velagencies.in`). See [../HOSTINGER_DEPLOYMENT_GUIDE.md](../HOSTINGER_DEPLOYMENT_GUIDE.md) for current deployment instructions.
 
 This directory is retained for Firebase project reference (`velagencies-ffdf4`) and legacy one-time seed/Firestore configuration files:
 

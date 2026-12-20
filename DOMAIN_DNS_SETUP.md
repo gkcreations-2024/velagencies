@@ -1,89 +1,50 @@
-# Domain & DNS Configuration Guide (Hostinger DNS + Netlify + Hostinger API)
+# Domain & DNS Configuration Guide (Hostinger)
 
-Your domain **`velagencies.in`** uses Hostinger DNS (`nova.dns-parking.com` / `cosmos.dns-parking.com`).  
-Follow this guide to route traffic accurately without breaking email or creating DNS conflicts.
+This guide covers DNS for the Hostinger storefront and the Node.js API. Use the complete [Hostinger deployment guide](HOSTINGER_DEPLOYMENT_GUIDE.md) for deployment and verification.
 
----
-
-## Target DNS Architecture
-
-| Hostname | Role | Target Host |
+| Hostname | Purpose | Host |
 |---|---|---|
-| `velagencies.in` (apex / `@`) | Public Storefront + Admin Panel | **Netlify** |
-| `www.velagencies.in` | Public Storefront alias (`www`) | **Netlify** |
-| `api.velagencies.in` | Node.js + Express Backend API | **Hostinger Node.js Web App** |
-| `@` (`MX`, `TXT` SPF/DKIM) | Email / Domain Verification | **Preserve existing records untouched** |
+| `velagencies.in` (`@`) | Storefront and admin | Hostinger static website |
+| `www.velagencies.in` (`www`) | Storefront alias | Hostinger static website |
+| `api.velagencies.in` (`api`) | Express API | Hostinger Node.js Web App |
 
----
+## Before changing DNS
 
-## Important Rules Before Editing DNS
+- Confirm which provider is authoritative for `velagencies.in`. If its nameservers are not Hostinger's, update records at the authoritative DNS provider.
+- Copy each target exactly from Hostinger hPanel. Do not guess or invent IP addresses or CNAME targets.
+- Preserve existing `MX`, SPF, DKIM, and DMARC records.
+- Remove only conflicting web records for the hostname being changed. Do not create both A and CNAME records for the same name.
 
-- **Do NOT delete or modify existing `MX`, `SPF`, `DKIM`, or `DMARC` records.**
-- **Do NOT guess or invent IP addresses or CNAME targets.** Always copy the **exact DNS values** shown inside your Netlify Dashboard and Hostinger hPanel.
-- Remove **conflicting** `A`, `AAAA`, or `CNAME` records on `@`, `www`, or `api` left over from previous Hostinger static hosting so Netlify and Hostinger Node.js receive traffic cleanly.
+## Add or verify records
 
----
+1. In Hostinger hPanel, map `velagencies.in` and `www.velagencies.in` to the static website, then copy the exact record values hPanel supplies:
+   - Use an **A** record if hPanel supplies an IPv4 address.
+   - Use a **CNAME** if hPanel supplies a hostname.
+2. Create/map `api.velagencies.in` to the Node.js Web App. For `api`, add an **A** record for the exact Hostinger IPv4 address, or a **CNAME** for the exact Hostinger-provided hostname.
+3. Keep the frontend and API records mapped to their correct Hostinger resources. They may have different targets.
+4. Do not remove unrelated DNS or email records.
 
-## Step 1: Collect Exact DNS Values From Both Dashboards
+The API hostname returned **NXDOMAIN** during the repository connectivity audit. That means no usable public DNS record was found at that time. A code change cannot fix NXDOMAIN; the account owner must add or repair the `api` record in the authoritative DNS zone.
 
-### A. From Netlify (for `@` and `www`)
-1. Open your Netlify site → **Domain management → Production domains**.
-2. Add `velagencies.in` and `www.velagencies.in`.
-3. Click **Awaiting External DNS** / **Options → Set up Netlify DNS / View DNS records** to inspect the exact records Netlify instructs you to create:
-   - For apex **`@`** (`velagencies.in`): Netlify provides an **`A` record** IP (or `ALIAS`/`ANAME` if supported).
-   - For **`www`** (`www.velagencies.in`): Netlify provides a **`CNAME` record** pointing to your `<your-site>.netlify.app` hostname.
-   - If Netlify displays a **`TXT`** domain ownership verification record (if the domain was previously attached elsewhere), copy that exact record too.
+## Enable SSL
 
-### B. From Hostinger hPanel (for `api.velagencies.in`)
-1. Open **Hostinger hPanel → Websites → `api.velagencies.in`** (your Node.js Web App).
-2. Check the **IP address** (or CNAME target) shown in hPanel for the `api.velagencies.in` hosting instance.
-   *(When you create a subdomain website in hPanel on the same account, Hostinger often creates the `api` DNS record automatically—verify it points to the Node.js Web App IP, not an old parking/shared placeholder.)*
+After the records resolve to the right Hostinger services:
 
----
+1. In hPanel, issue/enable SSL for `velagencies.in`, `www.velagencies.in`, and `api.velagencies.in`, as applicable.
+2. Enable Force HTTPS for the website and API.
+3. Verify that each certificate covers the exact hostname before testing from a browser.
 
-## Step 2: Update DNS Records in Hostinger hPanel
+## Verify DNS and preserve email
 
-Go to **Hostinger hPanel → Domains → `velagencies.in` → DNS / Nameservers → Manage DNS Records**.
+Windows PowerShell:
 
-1. **Apex domain (`@` / `velagencies.in`):**
-   - Delete any old Hostinger `A` / `AAAA` records on `@` (currently pointing to old Hostinger static hosting IPs).
-   - Add the **exact `A` record** displayed in your **Netlify** dashboard for `@` (with TTL `300` or default).
-2. **`www` subdomain (`www.velagencies.in`):**
-   - Delete any old `CNAME` (`www.velagencies.in.cdn.hstgr.net`) or `A` record on `www`.
-   - Add a **`CNAME`** record:
-     - **Name:** `www`
-     - **Target:** `<exact target shown in Netlify, e.g. your-site.netlify.app>`
-3. **`api` subdomain (`api.velagencies.in`):**
-   - Confirm there is an **`A`** record (or `CNAME` if specified by Hostinger) for Name **`api`** pointing to the **exact Hostinger Node.js Web App IP/target** shown in your hPanel Node.js dashboard.
-   - Ensure there are no duplicate `A`/`CNAME` records for `api`.
-4. **Email records (`MX`, `TXT`):**
-   - Leave all existing `MX` and email `TXT` records untouched.
-
----
-
-## Step 3: Enable & Verify SSL (HTTPS)
-
-1. **Netlify SSL (`velagencies.in` & `www.velagencies.in`):**
-   - Wait 5–30 minutes after saving DNS changes.
-   - In Netlify → **Domain management → HTTPS**, click **Verify DNS configuration** → **Provision certificate**.
-   - Confirm **Force HTTPS** is enabled and choose your preferred primary domain (`velagencies.in` or `www.velagencies.in`; both are allowed in backend CORS).
-2. **Hostinger SSL (`api.velagencies.in`):**
-   - In Hostinger hPanel → **SSL**, confirm an SSL certificate is active for `api.velagencies.in` and **Force HTTPS** is turned on.
-
----
-
-## Step 4: Verify DNS Propagation
-
-Run from any terminal:
-
-```bash
-# Check frontend apex & www resolve to Netlify
-nslookup velagencies.in
-nslookup www.velagencies.in
-
-# Check API subdomain resolves to Hostinger Node.js server
-nslookup api.velagencies.in
-
-# Confirm MX records were preserved
-nslookup -type=MX velagencies.in
+```powershell
+Resolve-DnsName velagencies.in
+Resolve-DnsName www.velagencies.in
+Resolve-DnsName api.velagencies.in
+Resolve-DnsName velagencies.in -Type MX
 ```
+
+Or use `nslookup` on any platform. Confirm the results match hPanel before issuing SSL. Do not share database credentials or authentication tokens as part of a DNS test.
+
+If frontend hosting is intentionally moved back to Netlify, use [NETLIFY_SETUP.md](NETLIFY_SETUP.md) instead and follow the exact DNS values Netlify provides for `@` and `www`; do not mix the two frontend providers.

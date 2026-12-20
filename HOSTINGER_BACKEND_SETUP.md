@@ -1,6 +1,7 @@
 # Hostinger Backend Setup Guide (Node.js + Express.js + MongoDB Atlas)
 
 This guide covers deploying `server.js` (Node.js + Express.js) to **Hostinger hPanel Web Hosting with Node.js Web App support** on `https://api.velagencies.in`.
+For the combined Hostinger frontend, DNS, backend, and verification workflow, see [HOSTINGER_DEPLOYMENT_GUIDE.md](HOSTINGER_DEPLOYMENT_GUIDE.md).
 
 ---
 
@@ -12,7 +13,7 @@ Verify in Hostinger **hPanel** that your hosting plan includes **Node.js Web App
 - **Package manager:** `npm` (installs `express`, `cors`, `mongodb`)
 - **Express.js:** Supported as standard Node HTTP/Express application (`server.js`)
 - **Persistent process & startup:** Managed by Hostinger's Node.js Web App runner using `server.js` / `npm start`
-- **Port binding:** `server.js` reads `process.env.PORT` automatically
+- **Port binding:** `server.js` reads `process.env.PORT` and binds to `0.0.0.0`
 - **Environment variables UI:** Available inside hPanel → Node.js Web App settings
 - **HTTPS / SSL:** Free SSL certificate issued automatically for `api.velagencies.in` in hPanel
 - **Deployment method:** GitHub repository deployment (`main` branch) or SSH/file deployment
@@ -46,7 +47,6 @@ In hPanel → **Node.js Web App → Environment Variables**, add the production 
 | `MONGODB_DB` | `firecrackers_ecommerce` |
 | `FRONTEND_URL` | `https://velagencies.in` |
 | `CORS_ORIGINS` | `https://velagencies.in,https://www.velagencies.in` |
-| `API_BASE_URL` | `https://api.velagencies.in` |
 | `FIREBASE_PROJECT_ID` | `velagencies-ffdf4` |
 | `CLOUDINARY_CLOUD_NAME` | `tci2igsn` |
 | `CLOUDINARY_API_KEY` | *(optional — if set, uploads use Cloudinary; if blank, images store in MongoDB `media_uploads`)* |
@@ -76,18 +76,15 @@ Because your Node.js backend runs on Hostinger's servers, MongoDB Atlas must all
    ```bash
    curl -s https://api.velagencies.in/api/health
    ```
-   Expected JSON response:
+   Expected healthy response (without exposing database names, environment variables, or raw database errors):
    ```json
    {
-     "status": "success",
-     "message": "Backend is running",
+     "status": "healthy",
+     "message": "Vel Agencies API is running",
      "success": true,
      "service": "vel-agencies-api",
-     "environment": "production",
      "dbConnected": true,
-     "dbName": "firecrackers_ecommerce",
-     "dbError": null,
      "timestamp": "..."
    }
    ```
-   Confirm `"status": "success"`, `"message": "Backend is running"`, and `"dbConnected": true`.
+   Confirm `"status": "healthy"` and `"dbConnected": true`. If MongoDB is unavailable, the endpoint responds `503` with `"status": "degraded"` and no internal database error details.

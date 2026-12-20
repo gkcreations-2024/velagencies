@@ -1,7 +1,7 @@
 /* ═══════════════════════════════════════════════════════════════
    VEL AGENCIES — SHARED API CLIENT & ERROR HANDLER
-   - Resolves backend API base URL cleanly across local development
-     and production Netlify -> Hostinger API (https://api.velagencies.in)
+   - Resolves the local backend or production API
+     (https://api.velagencies.in) from one shared browser client
    - Supports optional override via window.VEL_API_BASE or <meta name="vel-api-base">
    - Validates Content-Type and prevents HTML responses from being parsed as JSON
    - Normalizes network and backend unreachable errors with clear user-facing messages
@@ -43,11 +43,17 @@
     return host === 'api.velagencies.in' || host.indexOf('api.') === 0;
   }
 
+  function getLocalApiBaseUrl() {
+    if (typeof window === 'undefined' || !window.location || !isLocalOrigin()) return '';
+    return String(window.location.port || '') === '3456' ? '' : 'http://localhost:3456';
+  }
+
   function resolveImmediateBaseUrl() {
     var explicit = getConfiguredOverride();
     if (explicit !== null) return explicit;
     if (_resolvedBase !== null) return _resolvedBase;
-    if (isLocalOrigin() || isApiHost()) return '';
+    if (isLocalOrigin()) return getLocalApiBaseUrl();
+    if (isApiHost()) return '';
     return DEFAULT_PRODUCTION_API_BASE;
   }
 
@@ -106,7 +112,11 @@
       return explicit;
     }
     if (_resolvedBase !== null) return _resolvedBase;
-    if (isLocalOrigin() || isApiHost()) {
+    if (isLocalOrigin()) {
+      _resolvedBase = getLocalApiBaseUrl();
+      return _resolvedBase;
+    }
+    if (isApiHost()) {
       _resolvedBase = '';
       return _resolvedBase;
     }
@@ -205,7 +215,10 @@
       return await fetch(targetUrl, opts);
     } catch (fetchErr) {
       var err = new Error(
-        'Backend server unreachable. Unable to reach ' + targetUrl + ' (' + (fetchErr.message || 'network error') + ').'
+        'Unable to reach the backend at ' +
+          targetUrl +
+          '. Check DNS, HTTPS, CORS allowlisting, and backend availability; browsers do not identify which network check failed' +
+          (fetchErr.message ? ' (' + fetchErr.message + ').' : '.')
       );
       err.isNetworkError = true;
       err.cause = fetchErr;
@@ -228,8 +241,7 @@
   }
 
   async function healthCheck() {
-    var base = await resolveBaseUrl();
-    var res = await fetch(trimTrailingSlash(base) + '/api/health', {
+    var res = await requestRaw('/api/health', {
       method: 'GET',
       headers: { Accept: 'application/json' }
     });

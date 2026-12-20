@@ -118,9 +118,11 @@ function checkComplianceContent() {
   }
 
   const feApiClient = fs.readFileSync(path.join(__dirname, 'frontend/js/api-client.js'), 'utf8');
-  const admApiClient = fs.readFileSync(path.join(__dirname, 'frontend/admin/js/api-client.js'), 'utf8');
-  if (feApiClient !== admApiClient) {
-    errors.push('API client out of sync: frontend/js/api-client.js !== frontend/admin/js/api-client.js');
+  if (!adminHtml.includes('src="../js/api-client.js"')) {
+    errors.push('Admin panel must load the shared frontend/js/api-client.js');
+  }
+  if (fs.existsSync(path.join(__dirname, 'frontend/admin/js/api-client.js'))) {
+    errors.push('Remove the duplicate admin API client; use the shared frontend/js/api-client.js');
   }
   if (feApiClient.includes('.vercel.app') || feApiClient.includes('firecracker-five')) {
     errors.push('Legacy Vercel URL still present in api-client.js');

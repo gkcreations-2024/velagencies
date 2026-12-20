@@ -1,70 +1,76 @@
-# Production Testing & Verification Runbook
+# Production Deployment Verification Checklist
 
-Run these checks after deploying the backend to Hostinger (`https://api.velagencies.in`) and frontend to Netlify (`https://velagencies.in`).
+Run this checklist after deploying the frontend to Hostinger `public_html/` and the API to the Hostinger Node.js Web App. For setup details, see [HOSTINGER_DEPLOYMENT_GUIDE.md](HOSTINGER_DEPLOYMENT_GUIDE.md).
 
----
+## 1. Frontend and static assets
 
-## 1. Backend Health & API Tests (Hostinger)
+- [ ] `https://velagencies.in/` returns HTTP `200` and displays the storefront.
+- [ ] `https://www.velagencies.in/` resolves to the intended storefront.
+- [ ] `https://velagencies.in/admin/` loads the Firebase sign-in page.
+- [ ] Direct refresh works on `/catalog`, `/about`, `/product/<slug>`, and `/admin/`.
+- [ ] CSS, JavaScript, images, and admin assets return `200`/`304`; browser DevTools shows no missing files or mixed-content requests.
+- [ ] `public_html/index.html` is the deployed copy of `frontend/index.html`, and `public_html/.htaccess` is present.
+- [ ] Directory listing is disabled; repository, `.env`, and backend-only files are not in the document root.
 
-```bash
-# 1. Health check (expect HTTP 200 and dbConnected: true)
-curl -i https://api.velagencies.in/api/health
-# Expected body:
-# {"status":"success","message":"Backend is running","success":true,"dbConnected":true,...}
+## 2. DNS, HTTPS, and API health
 
-# 2. Public read endpoints
-curl -s https://api.velagencies.in/api/categories
-curl -s https://api.velagencies.in/api/types
-curl -s https://api.velagencies.in/api/settings/offer
-curl -s https://api.velagencies.in/api/compliance/public
-curl -s https://api.velagencies.in/api/products
+On Windows PowerShell:
 
-# 3. Protected admin route MUST reject unauthenticated access (expect HTTP 401)
-curl -i https://api.velagencies.in/api/admin/products
-curl -i https://api.velagencies.in/api/orders
+```powershell
+Resolve-DnsName velagencies.in
+Resolve-DnsName www.velagencies.in
+Resolve-DnsName api.velagencies.in
+curl.exe -i https://velagencies.in/
+curl.exe -i https://api.velagencies.in/api/health
 ```
 
----
+- [ ] `api.velagencies.in` resolves to the exact Hostinger target; NXDOMAIN must be fixed in the authoritative DNS zone before HTTP testing.
+- [ ] HTTPS presents a valid certificate for each hostname.
+- [ ] With MongoDB connected, `/api/health` returns HTTP `200`, `status:"healthy"`, and `dbConnected:true`.
+- [ ] If MongoDB is unavailable, the health endpoint returns HTTP `503` and `status:"degraded"` without exposing environment variables, database name, URI, or raw database errors.
 
-## 2. CORS Verification
+## 3. CORS preflight
 
-```bash
-# Trusted origin MUST return Access-Control-Allow-Origin: https://velagencies.in
-curl -i -X OPTIONS https://api.velagencies.in/api/products \
-  -H "Origin: https://velagencies.in" \
-  -H "Access-Control-Request-Method: GET"
-
-# Untrusted origin MUST be rejected with HTTP 403
-curl -i https://api.velagencies.in/api/products \
-  -H "Origin: https://untrusted-example.com"
+```powershell
+curl.exe -i -X OPTIONS "https://api.velagencies.in/api/admin/login" `
+  -H "Origin: https://velagencies.in" `
+  -H "Access-Control-Request-Method: POST" `
+  -H "Access-Control-Request-Headers: content-type,authorization"
 ```
 
----
+- [ ] The response allows exactly `https://velagencies.in`, the requested method, and `Content-Type`/`Authorization`.
+- [ ] Repeat with `Origin: https://www.velagencies.in`.
+- [ ] An unrelated origin is not granted `Access-Control-Allow-Origin`.
 
-## 3. Frontend Storefront Tests (Netlify)
+## 4. API routes, database, and admin authentication
 
-Open `https://velagencies.in` in Chrome/Safari (desktop & mobile viewports) with DevTools open:
+- [ ] Public read routes respond with JSON: `/api/categories`, `/api/types`, `/api/settings/offer`, `/api/compliance/public`, and `/api/products`.
+- [ ] Protected routes reject missing/invalid Firebase credentials (for example `GET /api/admin/products`).
+- [ ] `POST /api/admin/login` is reachable and responds with JSON. A response of `400` for missing credentials proves route reachability only; it is not an authenticated login test.
+- [ ] Sign in through the admin page using an authorized Firebase account. Confirm successful backend token verification and no network/CORS/DNS error.
+- [ ] MongoDB connectivity is confirmed by `dbConnected:true` and checked in Hostinger app logs.
 
-1. **Homepage & Clean Routes:**
-   - Visit `/`, `/about`, `/collections`, `/catalog`, `/licence-information`, `/safety-information`, `/refund-cancellation-policy`, `/privacy-policy`, `/terms-and-conditions`, `/shipping-delivery-policy`, `/faq`, `/contact`.
-   - Refresh the browser (`F5`) directly on `/catalog` and `/refund-cancellation-policy` to confirm Netlify SPA fallback returns `200` (no 404).
-2. **Assets & Console:**
-   - Confirm CSS (`css/style.css`), JS (`js/api-client.js`, `js/main.js`), and images (`images/...`) all load with HTTP `200`/`304`.
-   - Confirm Network requests target `https://api.velagencies.in/api/...` with zero CORS or mixed-content errors.
-3. **Forms & Cart Checkout:**
-   - Submit **Contact Us** form → verify `POST https://api.velagencies.in/api/enquiries` returns `201`.
-   - Submit **Newsletter** footer signup → verify `POST https://api.velagencies.in/api/newsletter` returns `201` (or `200` if already subscribed).
-   - Add a verified product to cart → fill delivery address in a permitted state (e.g., Tamil Nadu, 6-digit pincode `635109`) → confirm checkout quote loads (`POST /api/checkout/calculate`) and submit order (`POST /api/orders` → `201`).
+Do not pass real passwords or Firebase ID tokens in shared shell history. Do not edit/delete production business records to test connectivity.
 
----
+## 5. Existing application features
 
-## 4. Admin Panel End-to-End Tests (`https://velagencies.in/admin/`)
+With authorized test data/accounts:
 
-1. Visit `https://velagencies.in/admin/` and `https://velagencies.in/admin` (without trailing slash) → verify login screen loads with CSS & JS intact.
-2. Sign in with your Firebase Authentication admin email & password (`POST https://api.velagencies.in/api/admin/login` → `200`).
-3. Confirm no red error banner appears at the top (`#adminBackendStatusBanner`).
-4. Verify all tabs load and persist to MongoDB Atlas:
-   - **Orders:** New test order appears; update status (`Confirmed` generates invoice #), download PDF invoice, delete test order.
-   - **Products & Product Compliance:** Create a test product, upload an image (verifies Cloudinary or `/api/media/:id` MongoDB storage), verify/approve it, confirm it appears on `https://velagencies.in/catalog`, check Audit Trail, then delete test product.
-   - **Categories / Cracker Types / Offers / Licence / Policies / Delivery & Tax:** Load, save a small test change or verify values match Atlas, refresh page, confirm persistence.
-   - **Enquiries & Newsletter:** Confirm test contact enquiry and newsletter signup from Step 3 appear, then delete test records.
+- [ ] Catalog and product compliance filtering load as expected.
+- [ ] Contact and newsletter submissions reach their API routes.
+- [ ] Checkout quote validates delivery eligibility and prices on the backend.
+- [ ] Admin can read and update test orders, products, categories, settings, and compliance information.
+- [ ] Media uploads use configured Cloudinary signing or the MongoDB media fallback.
+- [ ] Admin audit records and login activity are stored as configured.
+- [ ] Changes persist after page refresh and no existing production data was altered during verification.
+
+## 6. Local checks before deployment
+
+Run from the repository root:
+
+```sh
+npm ci
+npm test
+```
+
+The local test suite covers project assets, compliance features, and local route serving. It does not prove public DNS, Hostinger deployment, SSL, or production database connectivity; those require the live checks above.

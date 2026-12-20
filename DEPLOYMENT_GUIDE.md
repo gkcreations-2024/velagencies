@@ -3,7 +3,7 @@
 This guide covers the complete end-to-end production architecture and deployment sequence for **Vel Agencies** using:
 
 - **Source Control:** GitHub (`main` branch)
-- **Frontend Hosting:** Netlify (publishing `frontend/`)
+- **Frontend Hosting:** Hostinger static website (publishing `frontend/` contents to `public_html/`)
 - **Backend Hosting:** Hostinger hPanel Node.js Web App (`server.js` using Node.js + Express.js)
 - **Database:** MongoDB Atlas
 - **Custom Domain & DNS:** Hostinger DNS (`velagencies.in`, `www.velagencies.in`, `api.velagencies.in`)
@@ -15,7 +15,7 @@ This guide covers the complete end-to-end production architecture and deployment
 
 ```text
 GitHub (main branch)
-   ├──► Netlify (publish: frontend/)
+   ├──► Hostinger static website (frontend/ contents → public_html/)
    │       ├── https://velagencies.in        (Customer Storefront)
    │       ├── https://www.velagencies.in    (Redirects / Alias)
    │       └── https://velagencies.in/admin/ (Admin Panel)
@@ -33,13 +33,13 @@ GitHub (main branch)
 
 ## Step-by-Step Deployment Sequence
 
-Follow the detailed runbooks in order:
+Follow [HOSTINGER_DEPLOYMENT_GUIDE.md](HOSTINGER_DEPLOYMENT_GUIDE.md) for the complete current Hostinger instructions. The sequence is:
 
 1. **Environment Variables Preparation** — Read [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md) and gather your MongoDB Atlas URI, Firebase IDs, and optional Cloudinary/Razorpay keys. Never commit `.env` to Git.
-2. **Deploy Backend on Hostinger** — Follow [HOSTINGER_BACKEND_SETUP.md](HOSTINGER_BACKEND_SETUP.md) to deploy `server.js` as a Node.js Web App on `api.velagencies.in`, configure environment variables in hPanel, and verify `GET /api/health`.
-3. **Deploy Frontend on Netlify** — Follow [NETLIFY_SETUP.md](NETLIFY_SETUP.md) to connect GitHub `main`, publish `frontend/` using `netlify.toml`, and verify the live Netlify preview URL.
-4. **Configure DNS & SSL** — Follow [DOMAIN_DNS_SETUP.md](DOMAIN_DNS_SETUP.md) to point `velagencies.in` and `www.velagencies.in` to Netlify and `api.velagencies.in` to Hostinger using the exact DNS values shown in your Netlify and Hostinger dashboards (preserving MX/email records).
-5. **Authorize Domains & Update CORS** — Confirm `FRONTEND_URL` and `CORS_ORIGINS` in Hostinger hPanel include `https://velagencies.in` and `https://www.velagencies.in`, and add `velagencies.in` + `www.velagencies.in` to Firebase Console → Authentication → Settings → Authorized domains.
+2. **Deploy Backend on Hostinger** — Follow [HOSTINGER_BACKEND_SETUP.md](HOSTINGER_BACKEND_SETUP.md) to deploy root `server.js` as a Node.js Web App on `api.velagencies.in`, configure environment variables in hPanel, and verify `GET /api/health`.
+3. **Deploy Frontend on Hostinger** — Publish the *contents* of `frontend/` to `public_html/`; no build command is required. Verify `public_html/index.html` exists.
+4. **Configure DNS & SSL** — Follow [DOMAIN_DNS_SETUP.md](DOMAIN_DNS_SETUP.md) and use only the exact A/CNAME targets shown by Hostinger. Preserve MX/email records.
+5. **Authorize Domains & Update CORS** — Confirm `FRONTEND_URL` and `CORS_ORIGINS` in Hostinger hPanel include `https://velagencies.in` and `https://www.velagencies.in`, and add both names to Firebase Console → Authentication → Settings → Authorized domains.
 6. **Verify Everything Live** — Run the full checklist in [PRODUCTION_TESTING.md](PRODUCTION_TESTING.md). If anything fails, consult [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ---
@@ -48,7 +48,7 @@ Follow the detailed runbooks in order:
 
 ```text
 vel_agencies/
-├── frontend/                  # Published to Netlify (publish = "frontend")
+├── frontend/                  # Contents published to Hostinger public_html/
 │   ├── index.html             # Customer Storefront SPA
 │   ├── css/style.css
 │   ├── js/
@@ -61,13 +61,12 @@ vel_agencies/
 │       ├── css/admin.css
 │       └── js/
 │           ├── admin.js
-│           ├── api-client.js
 │           ├── cloudinary-config.js
 │           └── firebase-config.js
 ├── server.js                  # Express.js backend API server (+ local static server)
 ├── package.json               # Node >=20.19.0, express, cors, mongodb
 ├── package-lock.json
-├── netlify.toml               # Netlify publish & SPA redirect rules
+├── netlify.toml               # Optional Netlify alternative configuration
 ├── .env.example               # Template for environment variables (never commit .env)
 ├── .gitignore
 └── test-project.js            # Automated repository & configuration test suite

@@ -1,6 +1,6 @@
 # Netlify Frontend Setup Guide (GitHub → Netlify)
 
-The Vel Agencies frontend (`frontend/`) is plain HTML5, CSS3, and Vanilla JavaScript with zero build tools required.
+The Vel Agencies frontend (`frontend/`) is plain HTML5, CSS3, and Vanilla JavaScript with zero build tools required. This is an optional alternative to the Hostinger frontend deployment; do not point the production domains at both providers simultaneously. For the Hostinger deployment, see [HOSTINGER_DEPLOYMENT_GUIDE.md](HOSTINGER_DEPLOYMENT_GUIDE.md).
 
 ---
 
@@ -45,8 +45,9 @@ Every push to `main` on GitHub will automatically trigger a Netlify build and pu
 
 ## 4. Production API Connection
 
-`frontend/js/api-client.js` and `frontend/admin/js/api-client.js` route API calls automatically:
-- When running locally (`localhost` or `127.0.0.1`), requests go to same-origin (`/api/...`).
+The shared `frontend/js/api-client.js` routes API calls automatically:
+- When running locally on the backend's port (`3456`), requests go to same-origin (`/api/...`).
+- If the local frontend is served on another port, requests go to `http://localhost:3456`.
 - When deployed on Netlify (`velagencies.in`, `www.velagencies.in`, or `*.netlify.app`), requests go to `https://api.velagencies.in/api/...`.
 - You can optionally override the API URL for a staging HTML build by setting `<meta name="vel-api-base" content="https://api.example.com">` in `frontend/index.html` and `frontend/admin/index.html`.
 
@@ -67,5 +68,5 @@ If you want to test the temporary `https://<your-site>.netlify.app` URL before p
 
 1. Go to **Domain management → Production domains → Add a domain**.
 2. Enter `velagencies.in` (Netlify will also offer `www.velagencies.in`).
-3. Follow Netlify's DNS verification screen and copy the **exact DNS records** shown by Netlify into Hostinger DNS (detailed in [DOMAIN_DNS_SETUP.md](DOMAIN_DNS_SETUP.md)).
+3. Use the **exact DNS records** shown by Netlify in the authoritative DNS provider. Do not use the Hostinger-specific [DOMAIN_DNS_SETUP.md](DOMAIN_DNS_SETUP.md) for a Netlify-hosted frontend.
 4. Once DNS propagates, go to **Domain management → HTTPS** and click **Verify DNS configuration** / **Provision certificate** so Let's Encrypt SSL is active on both `velagencies.in` and `www.velagencies.in`.

@@ -37,7 +37,9 @@ const { MongoClient, ObjectId } = require('mongodb');
 
 const NODE_ENV = String(process.env.NODE_ENV || 'development').trim().toLowerCase();
 const IS_PRODUCTION = NODE_ENV === 'production';
-const PORT = Number(process.env.PORT) || 3456;
+const PORT = process.env.PORT === undefined || String(process.env.PORT).trim() === ''
+  ? 3456
+  : Number(process.env.PORT);
 const ROOT = path.join(__dirname, 'frontend');
 const MONGO_URI = String(process.env.MONGODB_URI || (!IS_PRODUCTION ? 'mongodb://127.0.0.1:27017' : '')).trim();
 const DB_NAME = String(process.env.MONGODB_DB || 'firecrackers_ecommerce').trim();
@@ -66,8 +68,7 @@ function getAllowedCorsOrigins() {
   const envOriginLists = [
     process.env.FRONTEND_URL,
     process.env.CORS_ORIGINS,
-    process.env.ALLOWED_ORIGINS,
-    process.env.API_BASE_URL
+    process.env.ALLOWED_ORIGINS
   ];
   envOriginLists.forEach((raw) => {
     String(raw || '')
@@ -1202,15 +1203,15 @@ async function routeRequestHandler(req, res) {
 
     // GET /api/health -> Server & MongoDB readiness check
     if (pathname === '/api/health' && method === 'GET') {
-      return sendJson(res, 200, {
-        status: 'success',
-        message: 'Backend is running',
-        success: true,
+      const databaseConnected = Boolean(db);
+      return sendJson(res, databaseConnected ? 200 : 503, {
+        status: databaseConnected ? 'healthy' : 'degraded',
+        message: databaseConnected
+          ? 'Vel Agencies API is running'
+          : 'Vel Agencies API database is unavailable',
+        success: databaseConnected,
         service: 'vel-agencies-api',
-        environment: NODE_ENV,
-        dbConnected: Boolean(db),
-        dbName: DB_NAME,
-        dbError: db ? null : (mongoLastError || 'MongoDB not connected'),
+        dbConnected: databaseConnected,
         timestamp: new Date().toISOString()
       });
     }
@@ -3431,14 +3432,27 @@ if (require.main === module) {
   process.on('SIGINT', () => shutdownGracefully('SIGINT'));
   process.on('SIGTERM', () => shutdownGracefully('SIGTERM'));
 
-  initMongo().then(() => {
-    server.listen(PORT, () => {
+  initMongo().then((connected) => {
+    if (!connected) {
+      console.warn('Starting API without MongoDB; health will report degraded status until the database reconnects.');
+    }
+
+    const handleListenError = (err) => {
+      console.error('[Server Startup Error]', err.message || err);
+      process.exit(1);
+    };
+    server.once('error', handleListenError);
+    server.listen(PORT, '0.0.0.0', () => {
+      server.removeListener('error', handleListenError);
       console.log(`Express server running on port ${PORT}`);
       if (!IS_PRODUCTION) {
         console.log(`Local storefront: http://localhost:${PORT}/`);
         console.log(`Local admin panel: http://localhost:${PORT}/admin/`);
       }
     });
+  }).catch((err) => {
+    console.error('[Server Startup Error] MongoDB initialization failed:', err.message || err);
+    process.exit(1);
   });
 } else {
   initMongo().catch(() => {});

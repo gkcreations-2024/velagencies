@@ -3,6 +3,7 @@
 This document is the developer handover guide for the **Vel Agencies** Diwali Crackers & Fireworks E-Commerce Web Platform.
 
 For production deployment steps, see the dedicated guides:
+- [HOSTINGER_DEPLOYMENT_GUIDE.md](HOSTINGER_DEPLOYMENT_GUIDE.md) — Current Hostinger frontend, backend, DNS, SSL, and verification instructions
 - [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)
 - [NETLIFY_SETUP.md](NETLIFY_SETUP.md)
 - [HOSTINGER_BACKEND_SETUP.md](HOSTINGER_BACKEND_SETUP.md)
@@ -62,7 +63,7 @@ For production deployment steps, see the dedicated guides:
 | **Backend** | Node.js + Express.js (`express`, `cors`) | REST API, validation, compliance checks, security headers, CORS |
 | **Database** | MongoDB Atlas (`mongodb` driver) | All persistent storefront and admin data |
 | **Admin Auth** | Firebase Authentication | Admin login + server-side Bearer ID token verification |
-| **Frontend Host** | Netlify | Automatic deploys from GitHub `main` (`publish = "frontend"`) |
+| **Frontend Host** | Hostinger static website | Publish the contents of `frontend/` into `public_html/` |
 | **Backend Host** | Hostinger Node.js Web App | Persistent Express API on `api.velagencies.in` |
 
 ---
@@ -98,8 +99,8 @@ npm test
 
 ## 6. Deployment Workflow
 
-1. Edit files directly inside `frontend/` and `server.js` (no duplicate root copies are required; Netlify publishes `frontend/` directly and Hostinger runs `server.js`).
+1. Edit files directly inside `frontend/` and `server.js` (Hostinger publishes the contents of `frontend/` into `public_html/` and runs `server.js` as the API app).
 2. Run `npm test` locally before committing.
 3. Commit and push to GitHub `main` (`https://github.com/gkcreations-2024/velagencies.git`):
-   - **Netlify** automatically deploys `frontend/`.
-   - **Hostinger** pulls/deploys `server.js` (ensure dependencies are installed and the Node.js app restarts).
+   - Hostinger deploys frontend contents to `public_html/`.
+   - Hostinger installs backend dependencies and restarts the Node.js app.

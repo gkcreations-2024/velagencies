@@ -2,6 +2,9 @@
   RewriteEngine On
   RewriteBase /
 
+  # Deny hidden paths but leave Hostinger/ACME validation files reachable.
+  RewriteRule (^|/)\.(?!well-known(?:/|$)) - [F,L]
+
   # Do not rewrite existing files or directories (css, js, images, admin)
   RewriteCond %{REQUEST_FILENAME} -f [OR]
   RewriteCond %{REQUEST_FILENAME} -d
@@ -17,4 +20,21 @@
   # Storefront SPA clean routes
   RewriteRule ^(about|collections|catalog|contact|licence-information|refund-cancellation-policy|safety-information|privacy|privacy-policy|terms|terms-and-conditions|shipping|shipping-delivery-policy|faq)(/.*)?$ /index.html [L]
   RewriteRule ^product(/.*)?$ /index.html [L]
+</IfModule>
+
+<IfModule mod_autoindex.c>
+  Options -Indexes
+</IfModule>
+
+<IfModule mod_authz_core.c>
+  <FilesMatch "^(?:\.|.*\.(?:env|log|sql|bak|ini|sh|pem|key)|server\.js|package(?:-lock)?\.json)$">
+    Require all denied
+  </FilesMatch>
+</IfModule>
+
+<IfModule !mod_authz_core.c>
+  <FilesMatch "^(?:\.|.*\.(?:env|log|sql|bak|ini|sh|pem|key)|server\.js|package(?:-lock)?\.json)$">
+    Order allow,deny
+    Deny from all
+  </FilesMatch>
 </IfModule>

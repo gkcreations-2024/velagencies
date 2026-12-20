@@ -14,7 +14,7 @@ Keep all secret credentials strictly on the server (Hostinger hPanel Environment
 | `MONGODB_DB` | Recommended | `firecrackers_ecommerce` | Target MongoDB database name. |
 | `FRONTEND_URL` | **Yes (Prod)** | — | Primary production frontend origin, e.g. `https://velagencies.in`. |
 | `CORS_ORIGINS` | **Yes (Prod)** | `https://velagencies.in,https://www.velagencies.in` | Comma-separated trusted browser origins allowed to call `https://api.velagencies.in` (include temporary `https://<site>.netlify.app` only while staging). |
-| `API_BASE_URL` | Recommended | — | Public backend base URL, e.g. `https://api.velagencies.in`. |
+| `ALLOWED_ORIGINS` | Optional legacy alias | — | Additional comma-separated trusted browser origins; prefer `CORS_ORIGINS`. |
 | `JWT_SECRET` | Optional | — | Reserved backend signing secret if custom JWT endpoints are added (keep high-entropy and secret). |
 | `FIREBASE_PROJECT_ID` | **Yes** | `velagencies-ffdf4` | Firebase project ID used to verify Admin Firebase ID tokens (`aud` / `iss`). |
 | `FIREBASE_WEB_API_KEY` | Optional | `""` | Needed only if calling `POST /api/admin/login` with raw email/password instead of Firebase client SDK Bearer token. |
@@ -29,11 +29,11 @@ Keep all secret credentials strictly on the server (Hostinger hPanel Environment
 
 ---
 
-## 2. Frontend Configuration (Netlify)
+## 2. Frontend Configuration (Hostinger or Netlify)
 
 Because `frontend/` is plain HTML/CSS/JS without a build step:
-- `frontend/js/api-client.js` and `frontend/admin/js/api-client.js` automatically select:
-  - **Local development** (`localhost` / `127.0.0.1`): same-origin `/api/...`
+- The shared `frontend/js/api-client.js` automatically selects:
+  - **Local development** (`localhost` / `127.0.0.1`): same-origin `/api/...` on port `3456`, or `http://localhost:3456` when served from a different local port
   - **Production** (`velagencies.in`, `www.velagencies.in`, `*.netlify.app`): `https://api.velagencies.in`
 - Optional override: add `<meta name="vel-api-base" content="https://api.yourdomain.com">` in `frontend/index.html` and `frontend/admin/index.html`, or define `window.VEL_API_BASE` before loading `api-client.js`.
 - **Safe public client configs** (already intentionally public):

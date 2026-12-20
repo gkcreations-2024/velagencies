@@ -140,14 +140,11 @@ async function verifyBackendAdminSession(user) {
     }
     return true;
   } catch (err) {
-    if (err && err.isAuthRejected) {
-      throw err;
-    }
     setBackendStatusBanner(
       err.message || 'Backend server unreachable. Compliance updates, orders, and audit trail require the backend API.',
       'err'
     );
-    return false;
+    throw err;
   }
 }
 

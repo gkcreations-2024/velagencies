@@ -1,79 +1,69 @@
 # Production Troubleshooting Guide
 
----
+For Hostinger deployment and verification steps, see [HOSTINGER_DEPLOYMENT_GUIDE.md](HOSTINGER_DEPLOYMENT_GUIDE.md).
 
-## 1. CORS Error in Browser Console (`Origin not allowed by CORS policy` or missing `Access-Control-Allow-Origin`)
+## 1. `api.velagencies.in` returns NXDOMAIN or cannot connect
 
-- **Cause:** The frontend URL (e.g. `https://www.velagencies.in` or `https://<site>.netlify.app`) is not in the backend's allowed origins list.
+- **Cause:** No public DNS record exists for the API, the record points to the wrong service, or the Node.js app/subdomain is not attached in hPanel.
 - **Fix:**
-  1. In **Hostinger hPanel → Node.js Web App → Environment Variables**, check `FRONTEND_URL` and `CORS_ORIGINS`.
-  2. Include all active frontend HTTPS origins separated by commas (no trailing slashes), e.g.:
+  1. Run `Resolve-DnsName api.velagencies.in` (Windows) or `nslookup api.velagencies.in`.
+  2. NXDOMAIN must be fixed in the authoritative DNS zone; frontend code cannot create DNS.
+  3. Use the exact A or CNAME target supplied for the Node.js app in hPanel, then wait for DNS propagation.
+  4. Once it resolves, verify the API HTTPS certificate and `https://api.velagencies.in/api/health`.
+
+## 2. CORS error or missing `Access-Control-Allow-Origin`
+
+- **Cause:** The browser's exact frontend origin is not allowed by the backend.
+- **Fix:**
+  1. In Hostinger hPanel → Node.js Web App → Environment Variables, check `FRONTEND_URL` and `CORS_ORIGINS`.
+  2. Use the exact HTTPS origins (scheme + host, no path):
      ```text
      FRONTEND_URL=https://velagencies.in
      CORS_ORIGINS=https://velagencies.in,https://www.velagencies.in
      ```
-  3. Restart the Node.js Web App in hPanel.
+  3. Restart the Node.js Web App. Development localhost origins are allowed only outside production.
 
----
+## 3. API returns HTML instead of JSON
 
-## 2. `Backend API returned HTML instead of JSON`
+- **Cause:** `api.velagencies.in` is serving the static website, or the API hostname is not attached to the Node.js app.
+- **Fix:** Check the request URL in browser DevTools. It must start with `https://api.velagencies.in/api/`. Confirm hPanel app mapping, DNS target, app status, and startup logs.
 
-- **Cause:** The frontend is calling `/api/...` on Netlify (which hits the `/* -> /index.html 200` SPA fallback) instead of `https://api.velagencies.in`, OR `api.velagencies.in` DNS is pointing to static hosting instead of the Node.js Web App.
+## 4. `/api/health` returns HTTP 503 or `dbConnected:false`
+
+- **Cause:** MongoDB Atlas cannot be reached or authentication failed.
 - **Fix:**
-  1. Open browser DevTools → Network and check the exact request URL. It must start with `https://api.velagencies.in/api/...`.
-  2. Run `curl -i https://api.velagencies.in/api/health`. If it returns HTML 404 from `hpanel`, verify `api.velagencies.in` is attached to the Node.js Web App in Hostinger hPanel and its DNS `A` record matches that app.
+  1. Verify `MONGODB_URI` and `MONGODB_DB` in Hostinger environment settings; URL-encode special characters in the database password.
+  2. In MongoDB Atlas Network Access, allow the Hostinger app's actual outbound IP address(es), as shown by Hostinger.
+  3. Check Hostinger app logs for the private MongoDB error. The public health endpoint intentionally does not return raw connection details.
 
----
+## 5. Admin login fails
 
-## 3. `/api/health` Returns `"dbConnected": false`
+- **`auth/unauthorized-domain`:** In Firebase Console → Authentication → Settings → Authorized domains, add `velagencies.in` and `www.velagencies.in`.
+- **HTTP 401 / email not allowlisted:** Confirm the account is a Firebase Authentication user and, if `ADMIN_EMAILS` is configured, its email is in that allowlist.
+- **Token audience/issuer mismatch:** Confirm Hostinger's `FIREBASE_PROJECT_ID` matches the Firebase project configured in the admin frontend.
+- **Backend unreachable / `Failed to fetch`:** This browser error does not identify whether DNS, TLS, CORS, or the server failed. Check those in that order. The admin page now reports backend verification failure separately from Firebase credential errors.
 
-- **Cause:** MongoDB Atlas connection failed from Hostinger.
+## 6. Hostinger returns 403 or clean-route 404
+
+- **Cause:** Git deployment put the repository root or a nested `frontend/` directory in `public_html` instead of publishing the frontend folder's contents.
 - **Fix:**
-  1. Verify `MONGODB_URI` and `MONGODB_DB=firecrackers_ecommerce` in Hostinger hPanel Environment Variables (no surrounding quotes unless needed, valid username/password, URL-encoded special characters in password).
-  2. In **MongoDB Atlas → Network Access**, ensure Hostinger's server outbound IP (or temporary `0.0.0.0/0` if Hostinger uses dynamic shared outbound IPs) is allowlisted.
-  3. Check Hostinger Node.js runtime logs for `MongoDB connection error`.
+  1. Confirm `public_html/index.html` exists and corresponds to `frontend/index.html`.
+  2. Confirm `public_html/.htaccess` is present and Apache rewrite support is enabled.
+  3. Deploy the contents of `frontend/`, not the complete repository root. See [HOSTINGER_DEPLOYMENT_GUIDE.md](HOSTINGER_DEPLOYMENT_GUIDE.md).
 
----
+## 7. Product images uploaded in Admin do not load on the storefront
 
-## 4. Admin Login Fails (`auth/unauthorized-domain` or `401 Unauthorized`)
+- **Cause:** An API media URL has the wrong host or the API is unreachable.
+- **Fix:** Inspect the image URL in DevTools; MongoDB-backed media should use `https://api.velagencies.in/api/media/<id>`. Confirm DNS, API health, and that the server applies `Cross-Origin-Resource-Policy: cross-origin`.
 
-- **`auth/unauthorized-domain` in browser:**
-  - Go to **Firebase Console → `velagencies-ffdf4` → Authentication → Settings → Authorized domains** and add `velagencies.in`, `www.velagencies.in`, and (if testing previews) your `.netlify.app` domain.
-- **`401 Unauthorized: User is not in ADMIN_EMAILS allowlist`:**
-  - Check `ADMIN_EMAILS` in Hostinger hPanel matches your Firebase login email.
-- **`401 Unauthorized: Token audience mismatch`:**
-  - Ensure `FIREBASE_PROJECT_ID=velagencies-ffdf4` in Hostinger hPanel matches `frontend/admin/js/firebase-config.js`.
+## 8. PESO licence PDF preview fails in an iframe
 
----
+- **Cause:** The document is not verified/displayed, or its response policy blocks framing.
+- **Fix:** Check the admin licence settings and the live response headers. Confirm the active frontend origins are configured in `FRONTEND_URL`/`CORS_ORIGINS`.
 
-## 5. Netlify Returns 404 on Refreshing `/catalog` or `/admin`
+## 9. Local Windows MongoDB `querySrv ECONNREFUSED`
 
-- **Cause:** `netlify.toml` wasn't picked up or Netlify Publish Directory is set to `/` instead of `frontend`.
-- **Fix:**
-  1. In **Netlify → Site configuration → Build & deploy → Build settings**, confirm **Publish directory** is `frontend` and **Base directory** is blank.
-  2. Trigger **Deploys → Trigger deploy → Clear cache and deploy site**.
+- **Cause:** Node.js may be using loopback-only DNS for the MongoDB Atlas SRV lookup.
+- **Fix:** `server.js` retries an Atlas SRV lookup using public DNS only when it detects loopback-only resolvers. If the retry also fails, inspect the local network/VPN DNS policy and MongoDB Atlas URI.
 
----
-
-## 6. Product Images Uploaded in Admin Do Not Load on Storefront
-
-- **Cause:** Image stored at `/api/media/<id>` on Hostinger failed `Cross-Origin-Resource-Policy` or wrong base URL.
-- **Fix:**
-  1. Inspect image `<img src>` in DevTools — it must point to `https://api.velagencies.in/api/media/<id>` (handled by `VelApi.buildMediaUrl`).
-  2. Confirm `server.js` sets `Cross-Origin-Resource-Policy: cross-origin` (already configured in Express security middleware).
-
----
-
-## 7. PESO Licence PDF Preview Fails to Load in `<iframe>`
-
-- **Cause:** Cross-origin framing restriction (`X-Frame-Options: SAMEORIGIN`) or licence not verified yet.
-- **Fix:**
-  1. Confirm the licence is marked **Verified** and **Display uploaded licence document on public Licence Information page** is checked in Admin Panel → Licence Management.
-  2. Confirm `FRONTEND_URL` / `CORS_ORIGINS` includes your live domain so `server.js` sends `Content-Security-Policy: frame-ancestors 'self' https://velagencies.in https://www.velagencies.in` on `/api/licence/document`.
-
----
-
-## 8. Local Windows Dev (`querySrv ECONNREFUSED`)
-
-- **Cause:** Node.js on Windows may default `dns.getServers()` to `['127.0.0.1']`.
-- **Fix:** Built into `server.js` (`connectMongoClientWithDnsFallback()` automatically retries Atlas SRV lookup using `['8.8.8.8', '1.1.1.1']` when Node DNS is loopback-only).
+If frontend hosting is intentionally moved to Netlify, use [NETLIFY_SETUP.md](NETLIFY_SETUP.md) for its separate routing and DNS troubleshooting.

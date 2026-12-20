@@ -3,8 +3,9 @@
 Welcome! This is the official website, Express.js REST API, and Admin Management System for **Vel Agencies**, a licensed firecrackers store in Hosur, Tamil Nadu.
 
 > **Deployment & Handover Docs:**
-> - [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) — End-to-end Netlify + Hostinger + MongoDB Atlas deployment workflow
-> - [NETLIFY_SETUP.md](NETLIFY_SETUP.md) — Connecting GitHub `main` to Netlify (`publish = "frontend"`)
+> - [HOSTINGER_DEPLOYMENT_GUIDE.md](HOSTINGER_DEPLOYMENT_GUIDE.md) — Current Hostinger frontend + Node.js backend deployment workflow
+> - [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) — Production deployment overview
+> - [NETLIFY_SETUP.md](NETLIFY_SETUP.md) — Optional alternative: connecting GitHub `main` to Netlify (`publish = "frontend"`)
 > - [HOSTINGER_BACKEND_SETUP.md](HOSTINGER_BACKEND_SETUP.md) — Deploying `server.js` (Express.js) to Hostinger Node.js Web App
 > - [DOMAIN_DNS_SETUP.md](DOMAIN_DNS_SETUP.md) — Hostinger DNS records for `velagencies.in`, `www.velagencies.in`, and `api.velagencies.in`
 > - [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md) — Complete server environment variable reference (no secrets committed)
@@ -17,14 +18,14 @@ Welcome! This is the official website, Express.js REST API, and Admin Management
 ## Architecture Overview
 
 - **GitHub Repository:** `https://github.com/gkcreations-2024/velagencies.git` (`main` branch)
-- **Frontend Hosting (Netlify):** Publishes `frontend/` directly (`netlify.toml`) → `https://velagencies.in` and `https://www.velagencies.in`
+- **Frontend Hosting (Hostinger):** Publishes the contents of `frontend/` into `public_html/` → `https://velagencies.in` and `https://www.velagencies.in`
 - **Backend Hosting (Hostinger Node.js Web App):** Runs `server.js` (Node.js + Express.js) → `https://api.velagencies.in`
 - **Database (MongoDB Atlas):** Stores verified products, orders, categories, cracker types, global offer %, PESO licence details/documents, compliance policies, delivery & tax config, enquiries, newsletter subscribers, uploaded media, audit logs, and admin login logs
 - **Admin Auth (Firebase Authentication):** Protects `/admin/` and `/api/admin/*` endpoints using verified Firebase ID tokens
 
 ```text
 GitHub (gkcreations-2024/velagencies, main)
-   ├──► Netlify (publish: frontend/)
+   ├──► Hostinger static website (frontend/ contents → public_html/)
    │       ├── https://velagencies.in
    │       ├── https://www.velagencies.in
    │       └── https://velagencies.in/admin/
@@ -91,7 +92,7 @@ npm test
 
 ```text
 velagencies/
-├── frontend/                     # Netlify publish root (plain HTML/CSS/Vanilla JS)
+├── frontend/                     # Static source; publish contents to Hostinger public_html/
 │   ├── index.html                # Storefront SPA
 │   ├── css/style.css
 │   ├── js/
@@ -104,12 +105,11 @@ velagencies/
 │       ├── css/admin.css
 │       └── js/
 │           ├── admin.js          # Admin dashboard, compliance, PDF invoices, WhatsApp share
-│           ├── api-client.js
 │           ├── cloudinary-config.js
 │           └── firebase-config.js # Public Firebase web config for Admin login
 ├── backend/                      # Legacy Firebase reference / optional one-time seed scripts
 ├── server.js                     # Express.js API server (+ local static file server)
-├── netlify.toml                  # Netlify build/publish, clean URLs, and header rules
+├── netlify.toml                  # Optional Netlify alternative; Hostinger uses frontend/.htaccess
 ├── package.json
 ├── package-lock.json
 ├── .env.example                  # Template (never commit real secrets)
@@ -121,9 +121,10 @@ velagencies/
 
 ## Production Deployment Summary
 
-1. **Hostinger Backend (`api.velagencies.in`):** Deploy `server.js` from `gkcreations-2024/velagencies` (`main`) with `npm start`, set `NODE_ENV=production` and `MONGODB_URI` + `CORS_ORIGINS` in hPanel, and verify `https://api.velagencies.in/api/health` returns `{"status":"success","message":"Backend is running",...}`. See [HOSTINGER_BACKEND_SETUP.md](HOSTINGER_BACKEND_SETUP.md).
-2. **Netlify Frontend (`velagencies.in`, `www.velagencies.in`):** Connect `gkcreations-2024/velagencies` (`main`) in Netlify (uses `netlify.toml` with `publish = "frontend"`, no build command). See [NETLIFY_SETUP.md](NETLIFY_SETUP.md).
-3. **DNS & SSL:** Point `@` and `www` to Netlify and `api` to Hostinger using the exact DNS records provided in Netlify and Hostinger hPanel while keeping `MX`/email records intact. See [DOMAIN_DNS_SETUP.md](DOMAIN_DNS_SETUP.md).
+1. **Hostinger Frontend:** Deploy the *contents* of `frontend/` to `public_html/`; confirm `public_html/index.html` exists. See [HOSTINGER_DEPLOYMENT_GUIDE.md](HOSTINGER_DEPLOYMENT_GUIDE.md).
+2. **Hostinger Backend (`api.velagencies.in`):** Run root `server.js` with `npm start` in a Node.js Web App, configure production environment variables, and verify `/api/health` reports `status:"healthy"` and `dbConnected:true`. See [HOSTINGER_BACKEND_SETUP.md](HOSTINGER_BACKEND_SETUP.md).
+3. **DNS & SSL:** Point `@`, `www`, and `api` to the exact targets shown in Hostinger hPanel. Preserve email records and enable SSL after DNS resolves. See [DOMAIN_DNS_SETUP.md](DOMAIN_DNS_SETUP.md).
+4. **Optional Netlify frontend:** If using Netlify instead of Hostinger, follow [NETLIFY_SETUP.md](NETLIFY_SETUP.md) and use only the DNS values shown in Netlify; do not configure both hosts as the production frontend.
 
 ---
 
